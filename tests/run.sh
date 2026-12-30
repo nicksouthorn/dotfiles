@@ -7,7 +7,7 @@
 #
 # Author       : Nick Southorn
 # Created      : 2026-12-30
-# Version      : 1.0.0
+# Version      : 1.1.0
 # Last Updated : 2026-12-30
 #
 # =============================================================================
@@ -47,6 +47,7 @@
 # =============================================================================
 # Version  Date        Author          Description
 # -------  ----------  --------------  ---------------------------------------
+# 1.1.0    2026-12-30  Nick Southorn   Test application, compiler and container diagnostics
 # 1.0.0    2026-12-30  Nick Southorn   Initial release
 #
 # =============================================================================
@@ -115,6 +116,7 @@ test_case() {
         export HOME=$CASE_DIR/home
         mkdir -p "$HOME" "$CASE_DIR/stub"
         unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
+        unset DOTFILES_CONTAINER_RUNTIME DOTFILES_PACKAGE_MANAGER DOTFILES_MONITOR_CONFIG
         export PATH=/usr/local/bin:/usr/bin:/bin
         export NO_COLOR=1 TERM=dumb
         unset DISPLAY WAYLAND_DISPLAY
@@ -409,6 +411,156 @@ directory_search_helpers() {
         reject ff one two
     )
 }
+service_diagnostics() {
+    . "$REPO/shell/functions.sh"
+    # shellcheck disable=SC2016 # Fixture state belongs to the test HOME.
+    stub journalctl 'printf "%s\\n" "$@" >"$HOME/journal-args"; printf "recent warning\\n"'
+    # shellcheck disable=SC2016 # Expanded by the fixture's Bash.
+    stub systemctl 'if [[ "${!#}" == missing.service ]]; then
+        printf "LoadState=not-found\\n"
+    else printf "LoadState=loaded\\nActiveState=failed\\nNRestarts=3\\n"; fi'
+    svcdiag app.service 000010 >"$CASE_DIR/service"
+    assert contains "$CASE_DIR/service" 'ActiveState=failed'
+    assert contains "$CASE_DIR/service" 'recent warning'
+    assert contains "$HOME/journal-args" '--lines=10'
+    assert contains "$HOME/journal-args" '--since=24 hours ago'
+    reject svcdiag missing.service
+    reject svcdiag '*.service'
+    reject svcdiag app.service 0
+    reject svcdiag app.service ''
+    stub journalctl 'printf "permission denied\\n" >&2; exit 1'
+    reject svcdiag app.service
+    stub systemctl 'printf "manager unavailable\\n" >&2; exit 1'
+    reject svcdiag app.service
+}
+application_network_diagnostics() {
+    . "$REPO/shell/functions.sh"
+    stub ss '[[ "$*" == "-lntup sport = :443" ]] || exit 99; printf "listener owner\\n"'
+    assert test "$(portwho 000443)" = 'listener owner'
+    reject portwho 0
+    reject portwho 65536
+    reject portwho '443;id'
+    # shellcheck disable=SC2016 # Capture the child command's arguments.
+    stub curl 'printf "%s\\n" "$@" >"$HOME/http-args"
+        printf "status=200\\nredirects=0\\nconnect_seconds=0.01\\ntotal_seconds=0.02\\n"'
+    httpcheck https://example.invalid/health >"$CASE_DIR/http"
+    assert contains "$CASE_DIR/http" 'status=200'
+    assert test "$(head -n 1 "$HOME/http-args")" = --disable
+    assert test "$(grep -A 1 -x -- '--connect-timeout' "$HOME/http-args")" = $'--connect-timeout\n5'
+    assert test "$(grep -A 1 -x -- '--max-time' "$HOME/http-args")" = $'--max-time\n15'
+    assert test "$(grep -A 1 -x -- '--max-redirs' "$HOME/http-args")" = $'--max-redirs\n5'
+    assert test "$(grep -A 1 -x -- '--proto-redir' "$HOME/http-args")" = $'--proto-redir\n=http,https'
+    reject contains "$HOME/http-args" '--insecure'
+    reject httpcheck file:///etc/passwd
+    reject httpcheck https://
+    stub curl 'printf "status=503\\n"; printf "HTTP failed\\n" >&2; exit 22'
+    local rc=0
+    httpcheck https://example.invalid/health || rc=$?
+    assert test "$rc" -eq 22
+}
+# shellcheck disable=SC2119 # toolchain deliberately accepts no arguments.
+compiler_diagnostics() {
+    . "$REPO/shell/functions.sh"
+    stub gcc 'printf "fixture compiler 1.0\\nextra version details\\n"'
+    stub make 'printf "fixture builder 1.0\\n"'
+    # shellcheck disable=SC2016 # The fixture checks its own environment.
+    stub go '[[ "$*" == version && "$GOTOOLCHAIN" == local ]] || exit 99; printf "fixture Go\\n"'
+    # shellcheck disable=SC2016 # The fixture checks its own environment.
+    stub rustc '[[ "$*" == --version && "$RUSTUP_AUTO_INSTALL" == 0 ]] || exit 99; printf "fixture Rust\\n"'
+    stub javac '[[ "$*" == -version ]] || exit 99; printf "fixture Java\\n" >&2'
+    ln -s "$(command -v bash)" "$CASE_DIR/stub/bash"
+    mkdir "$CASE_DIR/second"
+    cp "$CASE_DIR/stub/gcc" "$CASE_DIR/second/gcc"
+    PATH=$CASE_DIR/stub:$CASE_DIR/second toolchain >"$CASE_DIR/toolchain"
+    assert contains "$CASE_DIR/toolchain" "$CASE_DIR/stub/gcc"
+    assert contains "$CASE_DIR/toolchain" "$CASE_DIR/second/gcc"
+    assert contains "$CASE_DIR/toolchain" 'fixture compiler 1.0'
+    reject contains "$CASE_DIR/toolchain" 'extra version details'
+    stub gcc 'printf "compiler unavailable\\n" >&2; exit 1'
+    # shellcheck disable=SC2016 # Expanded by the isolated child Bash.
+    reject env PATH="$CASE_DIR/stub" bash -c '. "$1"; toolchain' _ "$REPO/shell/functions.sh" >"$CASE_DIR/broken-toolchain"
+    assert contains "$CASE_DIR/broken-toolchain" 'fixture builder 1.0'
+    reject toolchain unexpected
+}
+elf_diagnostics() {
+    . "$REPO/shell/functions.sh"
+    local binary=$HOME/a\ binary
+    printf '#!/bin/sh\ntouch "%s/executed"\n' "$HOME" >"$binary"
+    chmod +x "$binary"
+    stub file 'printf "fixture ELF metadata\\n"'
+    stub readelf 'printf "Machine: fixture\\nNEEDED: libc\\nRUNPATH: /opt/app/lib\\n"'
+    elfinfo "$binary" >"$CASE_DIR/elf"
+    assert contains "$CASE_DIR/elf" 'RUNPATH: /opt/app/lib'
+    assert test ! -e "$HOME/executed"
+    reject elfinfo "$HOME/nonexistent"
+    stub readelf 'printf "not an ELF file\\n" >&2; exit 1'
+    reject elfinfo "$binary"
+    assert test ! -e "$HOME/executed"
+}
+# shellcheck disable=SC2016 # Positional arguments are expanded by the child Bash.
+package_ownership() {
+    . "$REPO/shell/functions.sh"
+    stub dpkg-query 'printf "%s\\n" "$@"'
+    stub rpm 'printf "%s\\n" "$@"'
+    stub pacman 'printf "%s\\n" "$@"'
+    local file=$HOME/a\ file manager
+    assert test "$(DOTFILES_PACKAGE_MANAGER=apt pkgowner "$file" | tail -n 1)" = "$file"
+    for manager in rpm dnf yum zypper; do
+        assert test "$(DOTFILES_PACKAGE_MANAGER=$manager pkgowner "$file" | head -n 1)" = -qf
+    done
+    assert test "$(DOTFILES_PACKAGE_MANAGER=pacman pkgowner "$file" | head -n 1)" = -Qo
+    assert test "$(DOTFILES_PACKAGE_MANAGER=apt pkgowner "$HOME/a*[b]?" | tail -n 1)" = "$HOME/a\\*\\[b\\]\\?"
+    reject env DOTFILES_PACKAGE_MANAGER=unknown bash -c '. "$1"; pkgowner "$2"' _ "$REPO/shell/functions.sh" "$file"
+    stub dpkg-query 'printf "no package owns this path\\n" >&2; exit 1'
+    reject env DOTFILES_PACKAGE_MANAGER=apt bash -c '. "$1"; pkgowner "$2"' _ "$REPO/shell/functions.sh" "$file"
+}
+# shellcheck disable=SC2119,SC2016 # No-argument reports and child Bash fixtures.
+container_diagnostics() {
+    . "$REPO/shell/functions.sh"
+    stub docker 'printf "%s\\n" "$@"'
+    stub podman 'printf "%s\\n" "$@"'
+    unset DOTFILES_CONTAINER_RUNTIME
+    reject cps
+    reject env DOTFILES_CONTAINER_RUNTIME=unknown bash -c '. "$1"; cps' _ "$REPO/shell/functions.sh"
+    local runtime
+    for runtime in docker podman; do
+        export DOTFILES_CONTAINER_RUNTIME=$runtime
+        cps >"$CASE_DIR/containers"
+        assert contains "$CASE_DIR/containers" '--all'
+        assert contains "$CASE_DIR/containers" '{{.Status}}'
+        cstats 'app-name' >"$CASE_DIR/stats"
+        assert contains "$CASE_DIR/stats" '--no-stream'
+        assert test "$(tail -n 1 "$CASE_DIR/stats")" = app-name
+        clogs app-name >"$CASE_DIR/logs"
+        assert contains "$CASE_DIR/logs" '--timestamps'
+        assert contains "$CASE_DIR/logs" 200
+        reject contains "$CASE_DIR/logs" '--follow'
+        clogs --follow app-name 000010 >"$CASE_DIR/logs"
+        assert contains "$CASE_DIR/logs" '--follow'
+        assert contains "$CASE_DIR/logs" 10
+    done
+    reject clogs app-name ''
+    reject clogs app-name 10001
+    reject clogs --follow
+    reject cstats ''
+    ln -s "$(command -v bash)" "$CASE_DIR/stub/bash"
+    mv "$CASE_DIR/stub/podman" "$CASE_DIR/stub/hidden-podman"
+    env -u DOTFILES_CONTAINER_RUNTIME PATH="$CASE_DIR/stub" \
+        bash -c '. "$1"; cps' _ "$REPO/shell/functions.sh" >"$CASE_DIR/auto-docker"
+    mv "$CASE_DIR/stub/docker" "$CASE_DIR/stub/hidden-docker"
+    reject env -u DOTFILES_CONTAINER_RUNTIME PATH="$CASE_DIR/stub" \
+        bash -c '. "$1"; cps' _ "$REPO/shell/functions.sh"
+    mv "$CASE_DIR/stub/hidden-podman" "$CASE_DIR/stub/podman"
+    env -u DOTFILES_CONTAINER_RUNTIME PATH="$CASE_DIR/stub" \
+        bash -c '. "$1"; cps' _ "$REPO/shell/functions.sh" >"$CASE_DIR/auto-podman"
+    mv "$CASE_DIR/stub/hidden-docker" "$CASE_DIR/stub/docker"
+    stub podman 'printf "runtime unavailable\\n" >&2; exit 125'
+    local rc=0
+    cps || rc=$?
+    assert test "$rc" -eq 125
+    reject cstats
+    reject clogs app-name
+}
 extract_spaces() {
     . "$REPO/shell/functions.sh"
     mkdir "$CASE_DIR/input" "$CASE_DIR/output"
@@ -549,9 +701,21 @@ vim_baseline() {
 }
 zsh_baseline() {
     install_core --profile zsh
-    stub curl 'printf "203.0.113.1"'
+    # shellcheck disable=SC2016 # Expanded by the fixture's Bash.
+    stub curl 'case "${!#}" in
+        *api.ipify.org) printf "203.0.113.1" ;;
+        *) printf "status=200\\n" ;;
+    esac'
     stub clear 'printf "cleared"'
     stub ss 'printf "listeners"'
+    stub systemctl 'printf "LoadState=loaded\\nActiveState=active\\n"'
+    stub journalctl 'printf "recent warning\\n"'
+    stub gcc 'printf "fixture compiler\\n"'
+    stub file 'printf "ELF metadata\\n"'
+    stub readelf 'printf "NEEDED: libc\\n"'
+    stub dpkg-query 'printf "%s\\n" "$@"'
+    stub docker 'printf "%s\\n" "$@"'
+    stub podman 'printf "%s\\n" "$@"'
     # Expansions belong to the child Zsh, not the Bash test runner.
     # shellcheck disable=SC2016
     "$ZSH_BIN" -f -ic '
@@ -577,6 +741,17 @@ zsh_baseline() {
         [[ $(fd "find me") = "./Find Me" ]]
         [[ $(ff "find me") = "./Find Me.txt" ]]
         dirsize "Find Me" >/dev/null
+        [[ $(portwho 00443) = listeners ]]
+        [[ $(httpcheck https://example.invalid/health) = status=200 ]]
+        [[ $(svcdiag app.service 000010) = *"recent warning"* ]]
+        [[ $(toolchain) = *"fixture compiler"* ]]
+        elfinfo "Find Me.txt" >/dev/null
+        [[ $(DOTFILES_PACKAGE_MANAGER=apt pkgowner "$HOME/a*[b]?" | tail -n 1) = "$HOME/a\\*\\[b\\]\\?" ]]
+        if cps >/dev/null 2>&1; then exit 1; fi
+        export DOTFILES_CONTAINER_RUNTIME=podman
+        [[ $(cps) = *"{{.Status}}"* ]]
+        [[ $(cstats app) = *--no-stream* ]]
+        [[ $(clogs --follow app 000010) = *--follow* ]]
     ' >"$CASE_DIR/out"
     assert contains "$CASE_DIR/out" extract
     assert contains "$CASE_DIR/out" 'a%20%26%20b'
@@ -617,6 +792,12 @@ test_case 'headless helpers and URL encoding' headless_helpers
 test_case 'public IP queries require explicit consent' explicit_network_query
 test_case 'terminal and port helpers preserve command failures' terminal_and_ports
 test_case 'directory helpers validate input and handle spaced names' directory_search_helpers
+test_case 'service diagnostics bound logs and report unavailable units' service_diagnostics
+test_case 'application network diagnostics validate targets and preserve failures' application_network_diagnostics
+test_case 'compiler diagnostics report resolutions and failed version queries' compiler_diagnostics
+test_case 'ELF diagnostics never execute the inspected file' elf_diagnostics
+test_case 'package ownership supports distro backends and literal paths' package_ownership
+test_case 'container diagnostics require runtime selection and bound output' container_diagnostics
 test_case 'archives with spaces extract without overwriting' extract_spaces
 test_case 'disk reporting and configuration validation' disk_report
 test_case 'service aliases and missing/failed states' service_report

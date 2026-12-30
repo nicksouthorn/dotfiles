@@ -7,7 +7,7 @@
 #
 # Author       : Nick Southorn
 # Created      : 2026-12-30
-# Version      : 2.1.0
+# Version      : 2.2.0
 # Last Updated : 2026-12-30
 #
 # =============================================================================
@@ -18,7 +18,7 @@
 # Platform     : Linux; capabilities are detected instead of assuming a distro
 # Dependencies : Optional tools are checked when their helper is called;
 #                see README.md for the per-function requirements.
-# Permissions  : User access; update queries never elevate or refresh metadata
+# Permissions  : User access; no privilege escalation or workload changes
 #
 # =============================================================================
 # DESCRIPTION
@@ -27,6 +27,7 @@
 # Loading this file performs no external commands, network requests or changes.
 # Backups never overwrite a previous backup. Extraction uses a separate directory
 # per archive, but is not a sandbox: extract only archives from trusted sources.
+# Administrator diagnostics are read-only and never elevate privileges.
 #
 # =============================================================================
 # USAGE
@@ -48,6 +49,7 @@
 # =============================================================================
 # Version  Date        Author          Description
 # -------  ----------  --------------  ---------------------------------------
+# 2.2.0    2026-12-30  Nick Southorn   Add application, compiler and container diagnostics
 # 2.1.0    2026-12-30  Nick Southorn   Add terminal, port and file-search helpers
 # 2.0.0    2026-12-30  Nick Southorn   Validate and share legacy helper functions
 #
@@ -471,6 +473,224 @@ psg() {
     }
     dotfiles_require pgrep || return 1
     command pgrep -af -- "$1"
+}
+
+# Report one systemd unit and bounded warning/error logs from the last 24 hours.
+svcdiag() {
+    if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ] ||
+        ! dotfiles_count "${2-50}" 1000; then
+        printf 'Usage: svcdiag UNIT [LINES (1..1000; default 50)]\n' >&2
+        return 2
+    fi
+    case $1 in *'*'* | *'?'* | *'['*)
+        printf 'dotfiles: svcdiag requires one literal unit name, not a pattern\n' >&2
+        return 2
+        ;;
+    esac
+    dotfiles_require systemctl || return 1
+    dotfiles_require journalctl || return 1
+    local info
+    info=$(command systemctl show --no-pager -p Id -p LoadState -p ActiveState \
+        -p SubState -p Result -p ExecMainStatus -p NRestarts -- "$1") || return
+    printf '%s\n' "$info"
+    if printf '%s\n' "$info" | grep -q '^LoadState=not-found$'; then
+        printf 'dotfiles: unit not found: %s\n' "$1" >&2
+        return 1
+    fi
+    command journalctl --no-pager --unit="$1" --since='24 hours ago' \
+        --priority=warning --lines="$((10#${2-50}))"
+}
+
+# Show listeners for a validated port; process ownership is permission-dependent.
+portwho() {
+    if [ "$#" -ne 1 ] || ! dotfiles_count "$1" 65535; then
+        printf 'Usage: portwho PORT (1..65535)\n' >&2
+        return 2
+    fi
+    dotfiles_require ss || return 1
+    command ss -lntup "sport = :$((10#$1))"
+}
+
+# Check HTTP(S) explicitly, with verified TLS, bounded redirects and timeouts.
+httpcheck() {
+    if [ "$#" -ne 1 ]; then
+        printf 'Usage: httpcheck http[s]://HOST/PATH\n' >&2
+        return 2
+    fi
+    case $1 in http://?* | https://?*) ;; *)
+        printf 'dotfiles: httpcheck requires an HTTP or HTTPS URL\n' >&2
+        return 2
+        ;;
+    esac
+    dotfiles_require curl || return 1
+    command curl --disable --silent --show-error --fail --location --max-redirs 5 \
+        --connect-timeout 5 --max-time 15 --proto '=http,https' \
+        --proto-redir '=http,https' --output /dev/null \
+        --write-out 'status=%{http_code}\nredirects=%{num_redirects}\nconnect_seconds=%{time_connect}\ntotal_seconds=%{time_total}\n' \
+        -- "$1"
+}
+
+# Show PATH resolutions and the first version line of available trusted tools.
+toolchain() {
+    [ "$#" -eq 0 ] || {
+        printf 'Usage: toolchain\n' >&2
+        return 2
+    }
+    local tool output found=0 failed=0
+    local -a arguments
+    for tool in cc c++ gcc g++ clang clang++ gfortran rustc cargo go javac java \
+        make cmake meson ninja pkg-config ld ar; do
+        command -v "$tool" >/dev/null 2>&1 || continue
+        found=1
+        printf '\n%s\n' "$tool"
+        type -a "$tool" || return 1
+        case $tool in
+            go) arguments=(version) ;;
+            java | javac) arguments=(-version) ;;
+            *) arguments=(--version) ;;
+        esac
+        if output=$(GOTOOLCHAIN=local RUSTUP_AUTO_INSTALL=0 command "$tool" "${arguments[@]}" 2>&1); then
+            printf '%s\n' "${output%%$'\n'*}"
+        else
+            printf 'dotfiles: version query failed for %s:\n%s\n' "$tool" "$output" >&2
+            failed=1
+        fi
+    done
+    [ "$found" -eq 1 ] || {
+        printf 'dotfiles: no supported compiler or build tool found\n' >&2
+        return 1
+    }
+    return "$failed"
+}
+
+# Inspect ELF metadata without ldd, loading libraries or executing the target.
+elfinfo() {
+    if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ ! -r "$1" ]; then
+        printf 'Usage: elfinfo READABLE_FILE\n' >&2
+        return 2
+    fi
+    dotfiles_require file || return 1
+    dotfiles_require readelf || return 1
+    command file -- "$1" || return
+    command readelf --wide --file-header --program-headers --dynamic -- "$1"
+}
+
+# Query installed package ownership; escape glob metacharacters for dpkg-query.
+pkgowner() {
+    if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+        printf 'Usage: pkgowner FILE\n' >&2
+        return 2
+    fi
+    local manager=${DOTFILES_PACKAGE_MANAGER:-auto} file pattern
+    dotfiles_require realpath || return 1
+    file=$(command realpath --canonicalize-missing --no-symlinks -- "$1") || return
+    if [ "$manager" = auto ]; then
+        if command -v dpkg-query >/dev/null 2>&1; then
+            manager=apt
+        elif command -v rpm >/dev/null 2>&1; then
+            manager=rpm
+        elif command -v pacman >/dev/null 2>&1; then
+            manager=pacman
+        else
+            printf 'dotfiles: no supported package database tool found\n' >&2
+            return 1
+        fi
+    fi
+    case $manager in
+        apt)
+            dotfiles_require dpkg-query || return 1
+            pattern=${file//\\/\\\\}
+            pattern=${pattern//\*/\\*}
+            pattern=${pattern//\?/\\?}
+            pattern=${pattern//\[/\\[}
+            pattern=${pattern//\]/\\]}
+            command dpkg-query --search -- "$pattern"
+            ;;
+        rpm | dnf | yum | zypper)
+            dotfiles_require rpm || return 1
+            command rpm -qf -- "$file"
+            ;;
+        pacman)
+            dotfiles_require pacman || return 1
+            command pacman -Qo -- "$file"
+            ;;
+        *)
+            printf 'dotfiles: unsupported package manager: %s\n' "$manager" >&2
+            return 2
+            ;;
+    esac
+}
+
+# Require an explicit selection when both runtimes exist; never probe via sudo.
+dotfiles_container_runtime() {
+    local runtime=${DOTFILES_CONTAINER_RUNTIME:-auto}
+    if [ "$runtime" = auto ]; then
+        if command -v docker >/dev/null 2>&1; then
+            if command -v podman >/dev/null 2>&1; then
+                printf 'dotfiles: both runtimes found; set DOTFILES_CONTAINER_RUNTIME=docker or podman\n' >&2
+                return 2
+            fi
+            runtime=docker
+        elif command -v podman >/dev/null 2>&1; then
+            runtime=podman
+        else
+            printf 'dotfiles: Docker or Podman is required\n' >&2
+            return 1
+        fi
+    fi
+    case $runtime in docker | podman) ;; *)
+        printf 'dotfiles: unsupported container runtime: %s\n' "$runtime" >&2
+        return 2
+        ;;
+    esac
+    dotfiles_require "$runtime" || return 1
+    printf '%s\n' "$runtime"
+}
+
+# Summarise all containers; runtime status includes health when configured.
+cps() {
+    [ "$#" -eq 0 ] || {
+        printf 'Usage: cps\n' >&2
+        return 2
+    }
+    local runtime
+    runtime=$(dotfiles_container_runtime) || return
+    command "$runtime" ps --all \
+        --format $'table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+}
+
+# Capture one resource snapshot, optionally restricted to a named container.
+cstats() {
+    if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ -z "$1" ]; }; then
+        printf 'Usage: cstats [CONTAINER]\n' >&2
+        return 2
+    fi
+    local runtime
+    runtime=$(dotfiles_container_runtime) || return
+    if [ "$#" -eq 1 ]; then
+        command "$runtime" stats --no-stream -- "$1"
+    else
+        command "$runtime" stats --no-stream
+    fi
+}
+
+# Print bounded timestamped logs; streaming requires an explicit --follow.
+clogs() {
+    local follow=0 runtime lines
+    if [ "${1-}" = --follow ]; then
+        follow=1
+        shift
+    fi
+    if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ] ||
+        ! dotfiles_count "${2-200}" 10000; then
+        printf 'Usage: clogs [--follow] CONTAINER [LINES (1..10000; default 200)]\n' >&2
+        return 2
+    fi
+    lines=$((10#${2-200}))
+    local -a options=(--timestamps --tail "$lines")
+    [ "$follow" -eq 0 ] || options+=(--follow)
+    runtime=$(dotfiles_container_runtime) || return
+    command "$runtime" logs "${options[@]}" -- "$1"
 }
 
 # Print search-path entries without interpreting backslashes.

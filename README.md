@@ -177,6 +177,15 @@ Shared function definitions are in [shell/functions.sh](shell/functions.sh);
 | `fd NAME_PATTERN`, `ff NAME_PATTERN` | Case-insensitive directory/file search below the current directory; accepts filename globs |
 | `cls` | Clear the screen and scrollback using `clear` and a terminal escape sequence |
 | `ports` | Numeric listening TCP/UDP sockets using `ss` (iproute2) |
+| `svcdiag UNIT [LINES]` | systemd unit details and recent warnings/errors; default 50 journal entries |
+| `portwho PORT` | Listening TCP/UDP sockets and visible process ownership for one port |
+| `httpcheck URL` | HTTP status, redirects and connection/total timing, using `curl` |
+| `toolchain` | Available compiler/build-tool versions and all shell PATH resolutions |
+| `elfinfo FILE` | Binary architecture, interpreter, required libraries and RPATH/RUNPATH; uses `file` and GNU `readelf` |
+| `pkgowner FILE` | Installed package ownership using `dpkg-query`, `rpm` or `pacman` |
+| `cps` | Docker/Podman containers, images, status/health and published ports |
+| `cstats [CONTAINER]` | One CPU, memory and I/O snapshot; no continuous stream |
+| `clogs [--follow] CONTAINER [LINES]` | Timestamped container logs; default 200 lines, follow only when requested |
 | `showBlk`, `showGroups [USER]` | `lsblk`; group membership |
 | `showIPS [--public]` | Local `ip` addresses; explicit `--public` uses HTTPS via `curl` |
 | `myip` | External IP only, using the same explicit HTTPS lookup; no local `ip` dependency |
@@ -203,6 +212,59 @@ sourced shell code. `showServices` is a compatibility entry point for `systemSta
 Edit repeated `mountpoint=` and `service=Label|unit,alternative-unit` entries for
 your machine. Missing units, inactive units and failed queries are distinguished.
 Piped output contains no ANSI escapes.
+
+### Application, compiler and container diagnostics
+
+```bash
+svcdiag nginx.service 100
+portwho 443
+httpcheck https://example.com/health
+toolchain
+elfinfo /usr/bin/ls
+pkgowner /usr/bin/ls
+DOTFILES_CONTAINER_RUNTIME=podman cps
+DOTFILES_CONTAINER_RUNTIME=podman cstats my-application
+DOTFILES_CONTAINER_RUNTIME=docker clogs my-application 100
+```
+
+These helpers are read-only: no service restarts, package refreshes, image pulls,
+container execution or automatic `sudo`. Missing tools, denied permissions and
+unreachable runtimes are errors, never silently replaced with another backend.
+`portwho` can only show process details available to your current account.
+
+`svcdiag` needs a running systemd manager and `journalctl`. It accepts one literal
+unit name, not a wildcard, and prints up to 1,000 warning-or-higher entries from
+the last 24 hours. An inactive/failed service can still produce a successful
+diagnostic report; this is not a service-health assertion.
+
+`httpcheck` requires curl 7.29+ and accepts HTTP/HTTPS only, including redirects.
+It follows at most five redirects, allows five seconds to connect and 15 seconds
+overall, discards the response body and retains TLS certificate verification.
+It ignores `.curlrc` so implicit configuration cannot change those limits.
+HTTP 4xx/5xx and transport failures retain curl's nonzero exit status. Network
+access occurs only when explicitly invoked.
+
+`toolchain` runs version commands for trusted programs found in your PATH, not
+build commands. It disables Go and Rustup automatic toolchain downloads for these
+queries; custom compiler shims may still consult their own configuration.
+It reports multiple PATH resolutions and returns nonzero if an available tool's
+version query fails.
+`elfinfo` needs `file` 5+ and GNU binutils 2.23+; it reads metadata without `ldd`,
+loading target libraries or executing the inspected file.
+`pkgowner` uses GNU `realpath` without following symlinks, preserves literal
+filename characters and can query paths whose files have been removed.
+Auto-detection prefers `dpkg-query`, then `rpm`, then `pacman`; the existing
+`DOTFILES_PACKAGE_MANAGER` override also applies (`rpm` is additionally accepted
+by `pkgowner`, while update queries use `dnf`, `yum` or `zypper`).
+
+Container helpers require Docker 20.10+ or Podman 3.4+. If both commands exist,
+set `DOTFILES_CONTAINER_RUNTIME=docker` or `podman`; otherwise the available
+runtime is selected automatically. Existing contexts/connections are honoured,
+never changed. Rootless Podman works without access to a privileged Docker socket;
+do not grant additional socket permissions just to use these helpers.
+`clogs` accepts 1-10,000 trailing lines; `--follow` explicitly enables streaming
+beyond that initial tail. Reports and logs go to the terminal, not automatic
+audit files, and application logs may contain sensitive information.
 
 ## Optional applications
 
