@@ -50,27 +50,33 @@
 # 1.0.0    2026-12-30  Nick Southorn   Initial release
 #
 # =============================================================================
+# Each callback intentionally uses the fixture variables inside its case subshell.
+# shellcheck disable=SC2030,SC2031
 set -uo pipefail
 REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || exit 1
 ZSH_BIN=$(command -v zsh) || ZSH_BIN=''
 LOG=${XDG_STATE_HOME:-"$HOME/.local/state"}/dotfiles/tests/$(date -u +%Y%m%dT%H%M%S)-$$.log
 case ${1-} in
     --help)
-        printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n'; exit 0
+        printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n'
+        exit 0
         ;;
     --log)
         [ "$#" -eq 2 ] || {
-            printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n' >&2; exit 2
+            printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n' >&2
+            exit 2
         }
         LOG=$2
         ;;
     '') ;;
     *)
-        printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n' >&2; exit 2
+        printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n' >&2
+        exit 2
         ;;
 esac
 [ "$EUID" -ne 0 ] || {
-    printf 'Run regression tests as a non-root user.\n' >&2; exit 1
+    printf 'Run regression tests as a non-root user.\n' >&2
+    exit 1
 }
 umask 077
 mkdir -p -- "$(dirname -- "$LOG")" || exit 1
@@ -78,7 +84,8 @@ mkdir -p -- "$(dirname -- "$LOG")" || exit 1
     set -C
     : >"$LOG"
 ) || {
-    printf 'Cannot create new test log: %s\n' "$LOG" >&2; exit 1
+    printf 'Cannot create new test log: %s\n' "$LOG" >&2
+    exit 1
 }
 WORK=$(mktemp -d) || exit 1
 trap 'rm -rf -- "$WORK"' EXIT
@@ -88,10 +95,12 @@ SKIPPED=0
 
 # Fail explicitly, rather than relying on commands that merely print diagnostics.
 assert() { "$@" || {
-    printf 'ASSERTION FAILED: %s\n' "$*" >&2; return 1
+    printf 'ASSERTION FAILED: %s\n' "$*" >&2
+    return 1
 }; }
 reject() { if "$@"; then
-    printf 'UNEXPECTED SUCCESS: %s\n' "$*" >&2; return 1
+    printf 'UNEXPECTED SUCCESS: %s\n' "$*" >&2
+    return 1
 fi; }
 contains() { grep -qF -- "$2" "$1"; }
 
@@ -462,6 +471,7 @@ cached_updates() {
         assert test "$(DOTFILES_PACKAGE_MANAGER=$manager showUp | wc -l)" -eq 2
     done
     stub pacman 'echo "database unreadable" >&2; exit 1'
+    # shellcheck disable=SC2016 # The child Bash expands its own positional argument.
     reject env DOTFILES_PACKAGE_MANAGER=pacman bash -c '. "$1"; showNUp' _ "$REPO/shell/functions.sh"
     stub pacman 'exit 1'
     assert test "$(DOTFILES_PACKAGE_MANAGER=pacman showNUp)" = 0

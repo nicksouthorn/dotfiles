@@ -29,10 +29,12 @@ fi
 # Resolve service aliases by LoadState; report query failures, not false states.
 main() {
     [ "$#" -eq 0 ] || {
-        printf 'Usage: systemStatus\n' >&2; return 2
+        printf 'Usage: systemStatus\n' >&2
+        return 2
     }
     monitor_config || {
-        printf 'dotfiles: invalid monitor configuration\n' >&2; return 2
+        printf 'dotfiles: invalid monitor configuration\n' >&2
+        return 2
     }
     monitor_colors
     if ! command -v systemctl >/dev/null 2>&1 ||
@@ -51,7 +53,8 @@ main() {
             info=$(systemctl show -p LoadState -p ActiveState -- "$name.service") ||
                 {
                     display=query-failed
-                    failed=1; break
+                    failed=1
+                    break
                 }
             load=''
             active=''
@@ -59,10 +62,11 @@ main() {
                 case $key in LoadState) load=$value ;; ActiveState) active=$value ;; esac
             done <<<"$info"
             [ "$load" != not-found ] || continue
-            [ -n "$load" ] && [ -n "$active" ] || {
+            if [ -z "$load" ] || [ -z "$active" ]; then
                 display=query-failed
-                failed=1; break
-            }
+                failed=1
+                break
+            fi
             display=$active
             break
         done

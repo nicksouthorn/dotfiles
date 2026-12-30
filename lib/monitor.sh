@@ -30,7 +30,8 @@ monitor_config() {
     local file=${DOTFILES_MONITOR_CONFIG:-"${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/monitor.conf"}
     local key value mounts=0 services=0
     [ ! -e "$file" ] || [ -f "$file" ] || {
-        printf 'dotfiles: monitor configuration is not a regular file\n' >&2; return 1
+        printf 'dotfiles: monitor configuration is not a regular file\n' >&2
+        return 1
     }
     [ -f "$file" ] || return 0
     while IFS='=' read -r key value || [ -n "$key" ]; do
@@ -59,7 +60,8 @@ monitor_config() {
                 SERVICES+=("$value")
                 ;;
             *)
-                printf 'dotfiles: unknown monitor setting: %s\n' "$key" >&2; return 2
+                printf 'dotfiles: unknown monitor setting: %s\n' "$key" >&2
+                return 2
                 ;;
         esac
     done <"$file"

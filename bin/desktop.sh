@@ -20,41 +20,51 @@
 # Select only known executable names; never eval a configurable command string.
 main() {
     [ "$#" -eq 1 ] || {
-        printf 'Usage: dotfiles-desktop terminal|files|run|screenshot|displays\n' >&2; return 2
+        printf 'Usage: dotfiles-desktop terminal|files|run|screenshot|displays\n' >&2
+        return 2
     }
     [ -n "${DISPLAY-}${WAYLAND_DISPLAY-}" ] || {
-        printf 'dotfiles: no graphical session is available\n' >&2; return 1
+        printf 'dotfiles: no graphical session is available\n' >&2
+        return 1
     }
     local app
     case $1 in
         terminal)
             for app in x-terminal-emulator foot kitty alacritty xfce4-terminal xterm termite; do
                 if command -v "$app" >/dev/null 2>&1; then
-                    "$app"; return $?
+                    "$app"
+                    return $?
                 fi
             done
             ;;
         files)
             if command -v xdg-open >/dev/null 2>&1; then
-                xdg-open "$HOME"; return $?
+                xdg-open "$HOME"
+                return $?
             fi
             ;;
         run)
             if command -v rofi >/dev/null 2>&1; then
-                rofi -show drun; return $?
+                rofi -show drun
+                return $?
             elif command -v dmenu_run >/dev/null 2>&1; then
-                dmenu_run; return $?
+                dmenu_run
+                return $?
             elif command -v lxpanelctl >/dev/null 2>&1; then
-                lxpanelctl run; return $?
+                lxpanelctl run
+                return $?
             fi
             ;;
         screenshot)
             if command -v gnome-screenshot >/dev/null 2>&1; then
-                gnome-screenshot -i; return $?
+                gnome-screenshot -i
+                return $?
             elif command -v spectacle >/dev/null 2>&1; then
-                spectacle; return $?
+                spectacle
+                return $?
             elif command -v grim >/dev/null 2>&1; then
-                grim "$HOME/screenshot-$(date -u +%Y%m%dT%H%M%S).png"; return $?
+                grim "$HOME/screenshot-$(date -u +%Y%m%dT%H%M%S).png"
+                return $?
             fi
             ;;
         displays)
@@ -63,13 +73,16 @@ main() {
                 return 1
             fi
             if command -v lxrandr >/dev/null 2>&1; then
-                lxrandr; return $?
+                lxrandr
+                return $?
             elif command -v xrandr >/dev/null 2>&1; then
-                xrandr --query; return $?
+                xrandr --query
+                return $?
             fi
             ;;
         *)
-            printf 'dotfiles: unknown desktop action: %s\n' "$1" >&2; return 2
+            printf 'dotfiles: unknown desktop action: %s\n' "$1" >&2
+            return 2
             ;;
     esac
     printf 'dotfiles: no application installed for %s\n' "$1" >&2

@@ -70,7 +70,8 @@ dotfiles_count() {
 # Print N uppercase sample characters; not intended for secrets or passwords.
 genRandomText() {
     if [ "$#" -ne 1 ] || ! dotfiles_count "$1" 65536; then
-        printf 'Usage: genRandomText COUNT (1..65536)\n' >&2; return 2
+        printf 'Usage: genRandomText COUNT (1..65536)\n' >&2
+        return 2
     fi
     local n=$((10#$1)) value alphabet=ABCDEFGHIJKLMNOPQRSTUVWXYZ
     while [ "$n" -gt 0 ]; do
@@ -84,14 +85,16 @@ genRandomText() {
 # Return what percentage PART is of TOTAL; reject a zero denominator.
 wpoxiy() {
     [ "$#" -eq 2 ] || {
-        printf 'Usage: wpoxiy TOTAL PART\n' >&2; return 2
+        printf 'Usage: wpoxiy TOTAL PART\n' >&2
+        return 2
     }
     awk -v total="$1" -v part="$2" 'BEGIN {
         number = "^-?[0-9]+([.][0-9]+)?$"
         if (total !~ number || part !~ number || total + 0 == 0) exit 2
         printf "%.2f%%\n", part * 100 / total
     }' || {
-        printf 'dotfiles: provide numeric TOTAL (nonzero) and PART\n' >&2; return 2
+        printf 'dotfiles: provide numeric TOTAL (nonzero) and PART\n' >&2
+        return 2
     }
 }
 
@@ -105,7 +108,8 @@ showBlk() {
 # List local addresses; contact a public-IP service only for explicit --public.
 showIPS() {
     case $#:${1-} in 0: | 1:--public) ;; *)
-        printf 'Usage: showIPS [--public]\n' >&2; return 2
+        printf 'Usage: showIPS [--public]\n' >&2
+        return 2
         ;;
     esac
     dotfiles_require ip || return 1
@@ -123,7 +127,8 @@ dotfiles_public_ip() {
     local address
     address=$(command curl --fail --silent --show-error --max-time 10 https://api.ipify.org) || return 1
     case $address in '' | *[!0-9a-fA-F:.]*)
-        printf 'dotfiles: unexpected public IP response\n' >&2; return 1
+        printf 'dotfiles: unexpected public IP response\n' >&2
+        return 1
         ;;
     esac
     printf '%s\n' "$address"
@@ -132,7 +137,8 @@ dotfiles_public_ip() {
 # Print only the external IP; network access happens only when explicitly called.
 myip() {
     [ "$#" -eq 0 ] || {
-        printf 'Usage: myip\n' >&2; return 2
+        printf 'Usage: myip\n' >&2
+        return 2
     }
     dotfiles_public_ip
 }
@@ -140,7 +146,8 @@ myip() {
 # Clear the terminal and its scrollback only after clear succeeds.
 cls() {
     [ "$#" -eq 0 ] || {
-        printf 'Usage: cls\n' >&2; return 2
+        printf 'Usage: cls\n' >&2
+        return 2
     }
     dotfiles_require clear || return 1
     command clear && printf '\033[3J'
@@ -149,7 +156,8 @@ cls() {
 # List listening TCP and UDP sockets numerically, without elevated privileges.
 ports() {
     [ "$#" -eq 0 ] || {
-        printf 'Usage: ports\n' >&2; return 2
+        printf 'Usage: ports\n' >&2
+        return 2
     }
     dotfiles_require ss || return 1
     command ss -tuln
@@ -170,9 +178,10 @@ printHr() {
 
 # Back up one regular file to a unique sibling, even within the same second.
 lbkp() {
-    [ "$#" -eq 1 ] && [ -f "$1" ] && [ ! -L "$1" ] || {
-        printf 'Usage: lbkp FILE (a regular, non-symlink file)\n' >&2; return 2
-    }
+    if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ -L "$1" ]; then
+        printf 'Usage: lbkp FILE (a regular, non-symlink file)\n' >&2
+        return 2
+    fi
     local file=$1 backup
     case $file in /* | ./* | ../*) ;; *) file=./$file ;; esac
     backup=$(mktemp "${file}.old.$(date -u +%Y%m%dT%H%M%S).XXXXXX") || return 1
@@ -186,7 +195,8 @@ lbkp() {
 # Show one group name per line, defaulting to the current account.
 showGroups() {
     [ "$#" -le 1 ] || {
-        printf 'Usage: showGroups [USER]\n' >&2; return 2
+        printf 'Usage: showGroups [USER]\n' >&2
+        return 2
     }
     local groups
     groups=$(id -Gn ${1:+"$1"}) || return 1
@@ -196,7 +206,8 @@ showGroups() {
 # Generate random BYTES and encode as base64; output length is not BYTES.
 genPasswd() {
     if [ "$#" -ne 1 ] || ! dotfiles_count "$1" 4096; then
-        printf 'Usage: genPasswd BYTES (1..4096; base64 output)\n' >&2; return 2
+        printf 'Usage: genPasswd BYTES (1..4096; base64 output)\n' >&2
+        return 2
     fi
     dotfiles_require openssl || return 1
     command openssl rand -base64 "$((10#$1))"
@@ -204,42 +215,47 @@ genPasswd() {
 
 # Report allocated disk usage (KiB), counting each entry once using du.
 findAndSum() {
-    [ "$#" -le 1 ] && [ -d "${1:-.}" ] || {
-        printf 'Usage: findAndSum [DIRECTORY]\n' >&2; return 2
-    }
+    if [ "$#" -gt 1 ] || [ ! -d "${1:-.}" ]; then
+        printf 'Usage: findAndSum [DIRECTORY]\n' >&2
+        return 2
+    fi
     command du -sk -- "${1:-.}"
 }
 
 # Summarise one directory in human-readable units, including leading-hyphen paths.
 dirsize() {
-    [ "$#" -eq 1 ] && [ -d "$1" ] || {
-        printf 'Usage: dirsize DIRECTORY\n' >&2; return 2
-    }
+    if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+        printf 'Usage: dirsize DIRECTORY\n' >&2
+        return 2
+    fi
     command du -sh -- "$1"
 }
 
 # Find directories below the current directory by case-insensitive name pattern.
 fd() {
-    [ "$#" -eq 1 ] && [ -n "$1" ] || {
-        printf 'Usage: fd NAME_PATTERN\n' >&2; return 2
-    }
+    if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+        printf 'Usage: fd NAME_PATTERN\n' >&2
+        return 2
+    fi
     command find . -type d -iname "*$1*"
 }
 
 # Find regular files below the current directory by case-insensitive name pattern.
 ff() {
-    [ "$#" -eq 1 ] && [ -n "$1" ] || {
-        printf 'Usage: ff NAME_PATTERN\n' >&2; return 2
-    }
+    if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+        printf 'Usage: ff NAME_PATTERN\n' >&2
+        return 2
+    fi
     command find . -type f -iname "*$1*"
 }
 
 # Compare sorted lines without mixing errors into data; output is explicit.
 # Usage: commShowSimilar FILE1 FILE2 [NEW_OUTPUT_FILE].
 commShowSimilar() {
-    [ "$#" -ge 2 ] && [ "$#" -le 3 ] && [ -f "$1" ] && [ -f "$2" ] || {
-        printf 'Usage: commShowSimilar FILE1 FILE2 [NEW_OUTPUT_FILE]\n' >&2; return 2
-    }
+    if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || [ ! -f "$1" ] || [ ! -f "$2" ]; then
+        printf 'Usage: commShowSimilar FILE1 FILE2 [NEW_OUTPUT_FILE]\n' >&2
+        return 2
+    fi
     local work result
     work=$(mktemp -d) || return 1
     if ! LC_ALL=C sort -- "$1" >"$work/a" ||
@@ -267,7 +283,8 @@ commShowSimilar() {
 # URL-encode UTF-8 bytes and open a search, or print its URL on headless systems.
 ddg() {
     [ "$#" -gt 0 ] || {
-        printf 'Usage: ddg SEARCH WORDS...\n' >&2; return 2
+        printf 'Usage: ddg SEARCH WORDS...\n' >&2
+        return 2
     }
     local text="$*" url='https://duckduckgo.com/?q=' char encoded i LC_ALL=C
     for ((i = 0; i < ${#text}; i++)); do
@@ -292,7 +309,8 @@ ddg() {
 topTen() {
     local lines
     lines=$(fc -ln 1 2>/dev/null) || {
-        printf 'dotfiles: shell history is unavailable\n' >&2; return 1
+        printf 'dotfiles: shell history is unavailable\n' >&2
+        return 1
     }
     printf '%s\n' "$lines" | awk 'NF { n[$1]++ } END { for (c in n) print n[c], c }' |
         sort -rn | head -n 10
@@ -303,16 +321,20 @@ extract() {
     local out=. archive base dest tool
     if [ "${1-}" = -C ]; then
         [ "$#" -ge 3 ] || {
-            printf 'Usage: extract [-C DIRECTORY] ARCHIVE...\n' >&2; return 2
+            printf 'Usage: extract [-C DIRECTORY] ARCHIVE...\n' >&2
+            return 2
         }
-        out=$2; shift 2
+        out=$2
+        shift 2
     fi
-    [ "$#" -gt 0 ] && [ -d "$out" ] || {
-        printf 'Usage: extract [-C DIRECTORY] ARCHIVE...\n' >&2; return 2
-    }
+    if [ "$#" -eq 0 ] || [ ! -d "$out" ]; then
+        printf 'Usage: extract [-C DIRECTORY] ARCHIVE...\n' >&2
+        return 2
+    fi
     for archive in "$@"; do
         [ -f "$archive" ] || {
-            printf 'dotfiles: archive not found: %s\n' "$archive" >&2; return 1
+            printf 'dotfiles: archive not found: %s\n' "$archive" >&2
+            return 1
         }
         case $archive in /* | ./* | ../*) ;; *) archive=./$archive ;; esac
         base=${archive##*/}
@@ -328,12 +350,14 @@ extract() {
             *.exe) tool=cabextract ;;
             *.Z) tool='uncompress' ;;
             *)
-                printf 'dotfiles: unsupported archive: %s\n' "$archive" >&2; return 2
+                printf 'dotfiles: unsupported archive: %s\n' "$archive" >&2
+                return 2
                 ;;
         esac
         dotfiles_require "$tool" || return 1
         mkdir -- "$dest" || {
-            printf 'dotfiles: extraction directory must be new: %s\n' "$dest" >&2; return 1
+            printf 'dotfiles: extraction directory must be new: %s\n' "$dest" >&2
+            return 1
         }
         case $tool in
             tar) command tar --no-same-owner --no-same-permissions -xf "$archive" -C "$dest" ;;
@@ -346,7 +370,8 @@ extract() {
             7z) command 7z x -aos "-o$dest" "$archive" ;;
             cabextract) command cabextract -d "$dest" "$archive" ;;
         esac || {
-            printf 'dotfiles: extraction failed; partial output retained at %s\n' "$dest" >&2; return 1
+            printf 'dotfiles: extraction failed; partial output retained at %s\n' "$dest" >&2
+            return 1
         }
         printf 'Extracted to %s\n' "$dest"
     done
@@ -382,7 +407,8 @@ dotfiles_updates() (
         elif command -v pacman >/dev/null 2>&1; then
             manager=pacman
         else
-            printf 'dotfiles: no supported package manager found\n' >&2; return 1
+            printf 'dotfiles: no supported package manager found\n' >&2
+            return 1
         fi
     fi
     case $manager in
@@ -391,20 +417,23 @@ dotfiles_updates() (
         zypper) command zypper --xmlout --non-interactive --no-refresh list-updates >"$work/out" 2>"$work/err" || rc=$? ;;
         pacman) command pacman -Qu >"$work/out" 2>"$work/err" || rc=$? ;;
         *)
-            printf 'dotfiles: unsupported package manager: %s\n' "$manager" >&2; return 2
+            printf 'dotfiles: unsupported package manager: %s\n' "$manager" >&2
+            return 2
             ;;
     esac
     case $manager:$rc in
         apt:0 | zypper:0 | pacman:0 | dnf:0 | dnf:100 | yum:0 | yum:100) ;;
         pacman:1)
-            [ ! -s "$work/err" ] && [ ! -s "$work/out" ] || {
+            if [ -s "$work/err" ] || [ -s "$work/out" ]; then
                 cat "$work/err" >&2
-                printf 'dotfiles: cached update query failed (%s)\n' "$rc" >&2; return 1
-            }
+                printf 'dotfiles: cached update query failed (%s)\n' "$rc" >&2
+                return 1
+            fi
             ;;
         *)
             cat "$work/err" >&2
-            printf 'dotfiles: cached update query failed (%s)\n' "$rc" >&2; return 1
+            printf 'dotfiles: cached update query failed (%s)\n' "$rc" >&2
+            return 1
             ;;
     esac
     cat "$work/err" >&2
@@ -437,7 +466,8 @@ showNUp() {
 # Search process arguments without parsing ps columns or matching this helper.
 psg() {
     [ "$#" -eq 1 ] || {
-        printf 'Usage: psg PATTERN\n' >&2; return 2
+        printf 'Usage: psg PATTERN\n' >&2
+        return 2
     }
     dotfiles_require pgrep || return 1
     command pgrep -af -- "$1"
@@ -449,7 +479,7 @@ npath() { path; }
 libpath() { printf '%s\n' "${LD_LIBRARY_PATH-}" | tr ':' '\n'; }
 
 # Quote standard personal-directory names when navigating.
-mus() { cd -- "$HOME/Music"; }
-pics() { cd -- "$HOME/Pictures"; }
-docs() { cd -- "$HOME/Documents"; }
-dots() { cd -- "${DOTFILES_DIR:-$HOME/dotfiles}"; }
+mus() { cd -- "$HOME/Music" || return; }
+pics() { cd -- "$HOME/Pictures" || return; }
+docs() { cd -- "$HOME/Documents" || return; }
+dots() { cd -- "${DOTFILES_DIR:-$HOME/dotfiles}" || return; }

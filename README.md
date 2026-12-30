@@ -41,7 +41,7 @@ idempotent and creates no new backup run.
   are the target families. BSD/macOS and non-Bash installer execution are not
   supported.
 - GNU coreutils **8.22+**, findutils **4.5+**, util-linux **2.23+** (`flock`),
-  `grep` **2.20+**, `sed` **4.2+** and a POSIX-compatible `awk`.
+  diffutils **3.3+** (`cmp`), `grep` **2.20+**, `sed` **4.2+** and a POSIX-compatible `awk`.
   These baseline tools normally accompany a Linux installation.
 - An existing home directory owned by the installing user. Root installation is
   refused; do not run the installer with `sudo`.
@@ -54,10 +54,10 @@ the corresponding base package groups are typically:
 
 | Family | Base packages |
 | --- | --- |
-| Debian/Ubuntu | `bash coreutils findutils util-linux grep sed mawk` |
-| RHEL/Rocky/Alma/Fedora | `bash coreutils findutils util-linux grep sed gawk` |
-| SUSE/openSUSE | `bash coreutils findutils util-linux grep sed gawk` |
-| Arch | `bash coreutils findutils util-linux grep sed gawk` |
+| Debian/Ubuntu | `bash coreutils diffutils findutils util-linux grep sed mawk` |
+| RHEL/Rocky/Alma/Fedora | `bash coreutils diffutils findutils util-linux grep sed gawk` |
+| SUSE/openSUSE | `bash coreutils diffutils findutils util-linux grep sed gawk` |
+| Arch | `bash coreutils diffutils findutils util-linux grep sed gawk` |
 
 Use your administrator's normal package process. A systemd installation is not
 required for shell setup; only the service-reporting helper requires a running
@@ -252,7 +252,7 @@ Debian, Ubuntu, Rocky Linux, openSUSE and Arch containers, uploading result logs
 Its package-bootstrap helper is restricted to dedicated Docker containers;
 do not run it directly on a host.
 
-Local verification uses Ubuntu under WSL, Bash, Zsh and Vim. The CI distribution
-matrix still needs a real Actions run; adding it is not evidence that every
-distribution was exercised locally. Graphical sessions, mail accounts and every
+Local verification uses Ubuntu under WSL, Bash, Zsh and Vim. Distribution-matrix
+results are available in [GitHub Actions](https://github.com/nicksouthorn/dotfiles/actions/workflows/ci.yml);
+they are separate from local coverage. Graphical sessions, mail accounts and every
 optional application version are not end-to-end tested by this framework.

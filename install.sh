@@ -16,7 +16,7 @@
 # Language     : Bash
 # Runtime      : Bash 4.2+
 # Platform     : Linux; Debian/Ubuntu, RHEL/SUSE and Arch families
-# Dependencies : GNU coreutils, findutils, util-linux flock; optional tools
+# Dependencies : GNU coreutils, diffutils, findutils, util-linux flock; optional tools
 #                and minimum versions are described in README.md.
 # Permissions  : Run as the target user, never root. No sudo or package installs.
 #
@@ -112,8 +112,9 @@ log() {
     local message=${*//[[:cntrl:]]/?}
     printf '%s pid=%s uid=%s %s\n' "$(date -u +%FT%TZ)" "$$" "$EUID" "$message" \
         >>"$STATE/install.log" || {
-            error 'audit log write failed'; return 1
-        }
+        error 'audit log write failed'
+        return 1
+    }
 }
 
 # Accept a relative manifest path without traversal, tabs or newlines.
@@ -128,11 +129,11 @@ private_dir() {
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then
         mkdir -m 700 -- "$path" || return 1
     fi
-    [ -d "$path" ] && [ ! -L "$path" ] && [ "$(stat -c %u "$path")" = "$EUID" ] &&
-        [ "$(stat -c %a "$path")" = 700 ] ||
-        {
-            error "unsafe state directory: $path"; return 1
-        }
+    if [ ! -d "$path" ] || [ -L "$path" ] || [ "$(stat -c %u "$path")" != "$EUID" ] ||
+        [ "$(stat -c %a "$path")" != 700 ]; then
+        error "unsafe state directory: $path"
+        return 1
+    fi
 }
 
 # Refuse symlinked destination parents, so installation cannot escape TARGET.
@@ -146,13 +147,14 @@ parents() {
         part=${parts[i]}
         path=$path/$part
         [ ! -L "$path" ] || {
-            error "symlinked parent: $path"; return 1
+            error "symlinked parent: $path"
+            return 1
         }
         if [ -e "$path" ]; then
-            [ -d "$path" ] && [ -O "$path" ] && [ -w "$path" ] ||
-                {
-                    error "unusable parent: $path"; return 1
-                }
+            if [ ! -d "$path" ] || [ ! -O "$path" ] || [ ! -w "$path" ]; then
+                error "unusable parent: $path"
+                return 1
+            fi
         elif [ "$create" -eq 1 ]; then
             mkdir -m 700 -- "$path" || return 1
         fi
@@ -167,16 +169,17 @@ init_state() {
     local file
     for file in lock install.log; do
         if [ -e "$STATE/$file" ] || [ -L "$STATE/$file" ]; then
-            [ -f "$STATE/$file" ] && [ ! -L "$STATE/$file" ] &&
-                [ -O "$STATE/$file" ] && [ "$(stat -c %a "$STATE/$file")" = 600 ] ||
-                {
-                    error "unsafe state file: $file"; return 1
-                }
+            if [ ! -f "$STATE/$file" ] || [ -L "$STATE/$file" ] ||
+                [ ! -O "$STATE/$file" ] || [ "$(stat -c %a "$STATE/$file")" != 600 ]; then
+                error "unsafe state file: $file"
+                return 1
+            fi
         fi
     done
     exec 9>"$STATE/lock"
     flock -w 5 9 || {
-        error 'another installer is running'; return 1
+        error 'another installer is running'
+        return 1
     }
     if [ -f "$STATE/install.log" ] && [ "$(stat -c %s "$STATE/install.log")" -gt 5242880 ]; then
         mv -T -- "$STATE/install.log" "$STATE/install.log.1" || return 1
@@ -190,26 +193,30 @@ load_profiles() {
     local -a selected
     local -A seen=()
     [[ $PROFILES != ,* && $PROFILES != *, && $PROFILES != *,,* ]] || {
-        error 'profile list contains an empty name'; return 2
+        error 'profile list contains an empty name'
+        return 2
     }
     IFS=',' read -r -a selected <<<"core,$PROFILES"
     for profile in "${selected[@]}"; do
         case $profile in core | development | desktop | zsh | mail) ;;
-            *)
-                error "unknown profile: $profile"; return 2
-                ;;
+        *)
+            error "unknown profile: $profile"
+            return 2
+            ;;
         esac
         while IFS=$'\t' read -r mode source destination extra; do
             [[ -n $mode && $mode != '#'* ]] || continue
             if ! [[ $mode = link || $mode = copy || $mode = exec ]] ||
                 [ -n "$extra" ] || ! relative_path "$source" || ! relative_path "$destination"; then
-                error "invalid manifest entry: $profile"; return 2
+                error "invalid manifest entry: $profile"
+                return 2
             fi
             if [[ $destination = .config/* ]]; then
                 destination=$CONFIG_REL/${destination#.config/}
             fi
             [ -f "$REPO/$source" ] || {
-                error "missing source: $source"; return 1
+                error "missing source: $source"
+                return 1
             }
             [ -z "${seen[$destination]-}" ] || continue
             seen[$destination]=1
@@ -275,7 +282,8 @@ install_entry() {
             return 0
         fi
         [ "$REPLACE" -eq 1 ] || {
-            error "conflict: $rel (use --replace to back up)"; return 1
+            error "conflict: $rel (use --replace to back up)"
+            return 1
         }
         had=1
     fi
@@ -307,25 +315,29 @@ restore_run() {
     local id=$1 run index rel had expected dest current failed=0
     [[ $id =~ ^[0-9]{8}T[0-9]{6}-[a-zA-Z0-9]{6}$ ]] ||
         {
-            error 'invalid run ID'; return 2
+            error 'invalid run ID'
+            return 2
         }
     run=$STATE/runs/$id
-    [ -d "$run" ] && [ ! -L "$run" ] && [ -f "$run/manifest.tsv" ] &&
-        [ ! -L "$run/manifest.tsv" ] || {
-            error "run not found: $id"; return 1
-        }
+    if [ ! -d "$run" ] || [ -L "$run" ] || [ ! -f "$run/manifest.tsv" ] ||
+        [ -L "$run/manifest.tsv" ]; then
+        error "run not found: $id"
+        return 1
+    fi
     if [ -f "$run/restored" ]; then
         printf 'ALREADY RESTORED %s\n' "$id"
         return 0
     fi
     while IFS=$'\t' read -r index rel had expected; do
         if ! [[ $index =~ ^[0-9]+$ && $had =~ ^[01]$ ]] || ! relative_path "$rel"; then
-            error 'invalid restore manifest'; return 1
+            error 'invalid restore manifest'
+            return 1
         fi
         [ ! -f "$run/done-$index" ] || continue
         dest=$TARGET/$rel
         parents "$rel" 0 || {
-            failed=1; continue
+            failed=1
+            continue
         }
         # A completed backup move can precede its completion marker on a crash.
         # Never touch the restored object again, even if the user has edited it.
@@ -349,23 +361,27 @@ restore_run() {
             current=''
             if [ -e "$dest" ] || [ -L "$dest" ]; then
                 error "restore conflict: $rel"
-                failed=1; continue
+                failed=1
+                continue
             fi
         else
             if [ -e "$dest" ] || [ -L "$dest" ]; then
                 current=$(fingerprint "$dest") || {
                     error "unsupported or unreadable restore object: $rel"
-                    failed=1; continue
+                    failed=1
+                    continue
                 }
                 if [ "$current" != "$expected" ]; then
                     error "modified since install: $rel"
-                    failed=1; continue
+                    failed=1
+                    continue
                 fi
             fi
         fi
         if [ "$had" -eq 1 ] && [ ! -e "$run/backup/$index" ] && [ ! -L "$run/backup/$index" ]; then
             error "backup missing: $rel"
-            failed=1; continue
+            failed=1
+            continue
         fi
         printf 'RESTORE %s\n' "$rel"
         [ "$DRY" -eq 0 ] || continue
@@ -387,7 +403,7 @@ restore_run() {
 # Print tool availability without installing packages or accessing the network.
 doctor() {
     local tool failed=0
-    printf 'Required: Bash 4.2+, Linux, GNU coreutils/findutils, util-linux\n'
+    printf 'Required: Bash 4.2+, Linux, GNU coreutils/diffutils/findutils, util-linux\n'
     for tool in "${REQUIRED_TOOLS[@]}"; do
         if command -v "$tool" >/dev/null 2>&1; then
             printf 'OK       %s\n' "$tool"
@@ -402,10 +418,12 @@ doctor() {
         if [ "$tool" = bash-completion ]; then
             [ -r /usr/share/bash-completion/bash_completion ] ||
                 [ -r /etc/bash_completion ] || {
-                    printf 'OPTIONAL %s\n' "$tool"; continue
-                }
+                printf 'OPTIONAL %s\n' "$tool"
+                continue
+            }
         elif ! command -v "$tool" >/dev/null 2>&1; then
-            printf 'OPTIONAL %s\n' "$tool"; continue
+            printf 'OPTIONAL %s\n' "$tool"
+            continue
         fi
         printf 'OK       %s\n' "$tool"
     done
@@ -416,81 +434,97 @@ doctor() {
 main() {
     local arg entry mode source dest id failed=0
     if [ "$#" -gt 0 ] && [[ $1 != -* ]]; then
-        COMMAND=$1; shift
+        COMMAND=$1
+        shift
     fi
     case $COMMAND in
         install | status | doctor | uninstall) ;;
         restore)
             [ "$#" -gt 0 ] || {
-                error 'restore needs a run ID'; return 2
+                error 'restore needs a run ID'
+                return 2
             }
-            RESTORE_ID=$1; shift
+            RESTORE_ID=$1
+            shift
             ;;
         *)
-            error "unknown command: $COMMAND"; return 2
+            error "unknown command: $COMMAND"
+            return 2
             ;;
     esac
     while [ "$#" -gt 0 ]; do
         arg=$1
         case $arg in
             --profile | --target)
-                [ "$#" -ge 2 ] && [ -n "$2" ] || {
-                    error "$arg needs a value"; return 2
-                }
+                if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                    error "$arg needs a value"
+                    return 2
+                fi
                 case $arg in --profile) PROFILES=$2 ;; --target) TARGET=$2 ;; esac
                 shift
                 ;;
             --replace) REPLACE=1 ;;
             --dry-run) DRY=1 ;;
             --help | -h)
-                usage; return
+                usage
+                return
                 ;;
             --version)
-                printf '%s\n' "$VERSION"; return
+                printf '%s\n' "$VERSION"
+                return
                 ;;
             *)
-                error "unknown option: $arg"; return 2
+                error "unknown option: $arg"
+                return 2
                 ;;
         esac
         shift
     done
     [ "$(uname -s)" = Linux ] || {
-        error 'Linux is required'; return 3
+        error 'Linux is required'
+        return 3
     }
     [ "$COMMAND" != doctor ] || {
-        doctor; return $?
+        doctor
+        return $?
     }
     for arg in "${REQUIRED_TOOLS[@]}"; do
         command -v "$arg" >/dev/null 2>&1 || {
-            error "required command not found: $arg"; return 3
+            error "required command not found: $arg"
+            return 3
         }
     done
     [ "$EUID" -ne 0 ] || {
-        error 'run as the target user, not root'; return 1
+        error 'run as the target user, not root'
+        return 1
     }
-    [[ $TARGET != *$'\t'* && $TARGET != *$'\n'* ]] &&
-        [ -d "$TARGET" ] && [ -O "$TARGET" ] ||
-        {
-            error 'target must be an existing directory owned by you'; return 2
-        }
+    if [[ $TARGET = *$'\t'* || $TARGET = *$'\n'* ]] ||
+        [ ! -d "$TARGET" ] || [ ! -O "$TARGET" ]; then
+        error 'target must be an existing directory owned by you'
+        return 2
+    fi
     TARGET=$(cd -- "$TARGET" && pwd -P) || return 1
     [ "$TARGET" != / ] || {
-        error 'refusing filesystem root'; return 2
+        error 'refusing filesystem root'
+        return 2
     }
     local config=${XDG_CONFIG_HOME:-"$TARGET/.config"}
     local state=${XDG_STATE_HOME:-"$TARGET/.local/state"}
     case $config in "$TARGET"/*) CONFIG_REL=${config#"$TARGET"/} ;;
-        *)
-            error 'XDG_CONFIG_HOME must be inside the target home'; return 2
-            ;;
+    *)
+        error 'XDG_CONFIG_HOME must be inside the target home'
+        return 2
+        ;;
     esac
     case $state in "$TARGET"/*) STATE_REL=${state#"$TARGET"/}/dotfiles ;;
-        *)
-            error 'XDG_STATE_HOME must be inside the target home'; return 2
-            ;;
+    *)
+        error 'XDG_STATE_HOME must be inside the target home'
+        return 2
+        ;;
     esac
     if ! relative_path "$CONFIG_REL" || ! relative_path "$STATE_REL"; then
-        error 'invalid XDG directory path'; return 2
+        error 'invalid XDG directory path'
+        return 2
     fi
     STATE=$TARGET/$STATE_REL
     load_profiles || return $?
@@ -524,7 +558,8 @@ main() {
             if [ -d "$STATE/runs" ]; then
                 while IFS= read -r id; do
                     restore_run "$id" || {
-                        failed=1; break
+                        failed=1
+                        break
                     }
                 done < <(find "$STATE/runs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -r)
             fi

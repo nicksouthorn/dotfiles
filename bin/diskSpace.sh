@@ -29,19 +29,22 @@ fi
 # Query df once per mountpoint and bound bar rendering to 0..100 percent.
 main() {
     monitor_config || {
-        printf 'dotfiles: invalid monitor configuration\n' >&2; return 2
+        printf 'dotfiles: invalid monitor configuration\n' >&2
+        return 2
     }
     monitor_colors
     [ "$#" -eq 0 ] || MOUNTPOINTS=("$@")
     local point output percent filled bar rest color failed=0
     for point in "${MOUNTPOINTS[@]}"; do
         output=$(command df -Pk -- "$point") || {
-            failed=1; continue
+            failed=1
+            continue
         }
         percent=$(awk 'NR == 2 { sub(/%$/, "", $5); print $5 }' <<<"$output")
         [[ $percent =~ ^[0-9]+$ ]] || {
             printf 'dotfiles: cannot parse df output for %s\n' "$point" >&2
-            failed=1; continue
+            failed=1
+            continue
         }
         color=$GREEN
         [ "$percent" -lt "$MAX_DISK_USAGE" ] || color=$RED

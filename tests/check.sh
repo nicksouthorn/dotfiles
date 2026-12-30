@@ -23,7 +23,7 @@ for file in "${files[@]}"; do
         exit 1
     fi
 done
-shellcheck -x "${files[@]}"
+shellcheck --norc -x "${files[@]}"
 shfmt -d -i 4 -ci "${files[@]}"
 for file in .zshrc shell/functions.sh shell/env.sh .bash_aliases; do
     zsh -n "$file"
