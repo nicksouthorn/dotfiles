@@ -7,7 +7,7 @@
 #
 # Author       : Nick Southorn
 # Created      : 2026-12-30
-# Version      : 2.2.0
+# Version      : 2.3.0
 # Last Updated : 2026-12-30
 #
 # =============================================================================
@@ -18,7 +18,7 @@
 # Platform     : Linux; capabilities are detected instead of assuming a distro
 # Dependencies : Optional tools are checked when their helper is called;
 #                see README.md for the per-function requirements.
-# Permissions  : User access; no privilege escalation or workload changes
+# Permissions  : User access; no automatic privilege escalation
 #
 # =============================================================================
 # DESCRIPTION
@@ -28,6 +28,7 @@
 # Backups never overwrite a previous backup. Extraction uses a separate directory
 # per archive, but is not a sandbox: extract only archives from trusted sources.
 # Administrator diagnostics are read-only and never elevate privileges.
+# buildrun is an explicit execution helper with private logs and exit reporting.
 #
 # =============================================================================
 # USAGE
@@ -40,8 +41,9 @@
 #   lbkp "notes with spaces.txt"
 #   extract -C "$HOME/Downloads" archive.tar.gz
 #   showIPS --public
+#   jobs=$(buildjobs) && buildrun make -j"$jobs"
 # Input        : Explicit function arguments and optional shell history
-# Output       : Console reports or explicitly requested files/network queries
+# Output       : Console reports, requested files/queries and private build logs
 # Exit Status  : 0 success, nonzero invalid input or failed operation
 #
 # =============================================================================
@@ -49,6 +51,7 @@
 # =============================================================================
 # Version  Date        Author          Description
 # -------  ----------  --------------  ---------------------------------------
+# 2.3.0    2026-12-30  Nick Southorn   Add logged builds, resource estimates and container reports
 # 2.2.0    2026-12-30  Nick Southorn   Add application, compiler and container diagnostics
 # 2.1.0    2026-12-30  Nick Southorn   Add terminal, port and file-search helpers
 # 2.0.0    2026-12-30  Nick Southorn   Validate and share legacy helper functions
@@ -563,6 +566,299 @@ toolchain() {
     return "$failed"
 }
 
+# Identify build metadata in one directory without parsing or executing it.
+buildinfo() {
+    if [ "$#" -gt 1 ] || [ ! -d "${1-.}" ] || [ ! -r "${1-.}" ] || [ ! -x "${1-.}" ]; then
+        printf 'Usage: buildinfo [READABLE_DIRECTORY]\n' >&2
+        return 2
+    fi
+    local directory=${1-.} file kind found=0
+    for file in GNUmakefile makefile Makefile CMakeLists.txt CMakePresets.json \
+        meson.build build.ninja configure configure.ac SConstruct \
+        MODULE.bazel WORKSPACE WORKSPACE.bazel BUILD BUILD.bazel \
+        Cargo.toml go.mod pom.xml build.gradle build.gradle.kts \
+        package.json pyproject.toml; do
+        [ -f "$directory/$file" ] || continue
+        case $file in
+            GNUmakefile | makefile | Makefile) kind=Make ;;
+            CMake*) kind=CMake ;;
+            meson.build) kind=Meson ;;
+            build.ninja) kind=Ninja ;;
+            configure*) kind=Autotools ;;
+            SConstruct) kind=SCons ;;
+            MODULE.bazel | WORKSPACE* | BUILD*) kind=Bazel ;;
+            Cargo.toml) kind=Cargo ;;
+            go.mod) kind=Go ;;
+            pom.xml) kind=Maven ;;
+            build.gradle*) kind=Gradle ;;
+            package.json) kind='Node project' ;;
+            pyproject.toml) kind='Python project' ;;
+        esac
+        found=1
+        printf '%-14s %s/%s\n' "$kind" "$directory" "$file" || return
+    done
+    [ "$found" -eq 1 ] || {
+        printf 'dotfiles: no recognised build metadata in %s\n' "$directory" >&2
+        return 1
+    }
+}
+
+# Stream an explicit command to a private log, preserving its pipeline status.
+# shellcheck disable=SC2154 # pipestatus is Zsh's native pipeline status array.
+buildrun() (
+    [ "$#" -gt 0 ] || {
+        printf 'Usage: buildrun COMMAND [ARGUMENT ...]\n' >&2
+        return 2
+    }
+    local tool state directory log stamp started=${SECONDS:-0} result log_result elapsed
+    for tool in tee mktemp date stat mkdir; do dotfiles_require "$tool" || return 1; done
+    if [ -n "${XDG_STATE_HOME-}" ]; then
+        state=$XDG_STATE_HOME
+    elif [ -n "${HOME-}" ]; then
+        state=$HOME/.local/state
+    else
+        printf 'dotfiles: HOME or XDG_STATE_HOME is required for build logs\n' >&2
+        return 2
+    fi
+    case $state in /*) ;; *)
+        printf 'dotfiles: build logs require an absolute HOME or XDG_STATE_HOME\n' >&2
+        return 2
+        ;;
+    esac
+    umask 077
+    for directory in "$state/dotfiles" "$state/dotfiles/builds"; do
+        if [ -L "$directory" ]; then
+            printf 'dotfiles: refusing symlinked build-log directory: %s\n' "$directory" >&2
+            return 1
+        fi
+        mkdir -p -- "$directory" || return
+        if [ ! -O "$directory" ] || [ "$(stat -c %a -- "$directory")" != 700 ]; then
+            printf 'dotfiles: build-log directory must be owned by you and mode 700: %s\n' "$directory" >&2
+            return 1
+        fi
+    done
+    stamp=$(date -u +%FT%TZ) || return
+    log=$(mktemp "$directory/build-$stamp.XXXXXX.log") || return
+    printf '%s START command=%s\n' "$stamp" "${1//[[:cntrl:]]/?}" >>"$log" || return 1
+    printf 'Build log: %s\n' "$log" >&2 || return 1
+    if [ -n "${ZSH_VERSION-}" ]; then
+        if "$@" 2>&1 | command tee -a -- "$log"; then
+            set -- "${pipestatus[@]}"
+        else
+            set -- "${pipestatus[@]}"
+        fi
+    else
+        if "$@" 2>&1 | command tee -a -- "$log"; then
+            set -- "${PIPESTATUS[@]}"
+        else
+            set -- "${PIPESTATUS[@]}"
+        fi
+    fi
+    result=$1 log_result=$2
+    elapsed=$((${SECONDS:-0} - started))
+    if [ "$log_result" -ne 0 ]; then
+        printf 'dotfiles: build output logging failed: %s\n' "$log" >&2
+        [ "$result" -ne 0 ] || result=1
+    fi
+    if ! stamp=$(date -u +%FT%TZ) ||
+        ! printf '%s END exit=%s elapsed_seconds=%s\n' "$stamp" "$result" "$elapsed" >>"$log"; then
+        printf 'dotfiles: cannot complete build log: %s\n' "$log" >&2
+        [ "$result" -ne 0 ] || result=1
+    fi
+    printf 'Build exit: %s; elapsed: %ss\n' "$result" "$elapsed" >&2
+    return "$result"
+)
+
+# Resolve visible v1/v2 controller directories using procfs mount roots.
+dotfiles_cgroup_dirs() {
+    local proc=$1
+    [ -e "$proc/self/cgroup" ] || return 0
+    if [ ! -r "$proc/self/cgroup" ] || [ ! -r "$proc/self/mountinfo" ]; then
+        printf 'dotfiles: cannot read cgroup membership or mounts\n' >&2
+        return 1
+    fi
+    command awk '
+        function fail(message) { failed=1; print "dotfiles: " message > "/dev/stderr"; exit 1 }
+        function decode(value) {
+            gsub(/\\040/, " ", value)
+            gsub(/\\011/, sprintf("%c", 9), value)
+            gsub(/\\012/, sprintf("%c", 10), value)
+            gsub(/\\134/, sprintf("%c%c", 92, 92), value)
+            return value
+        }
+        function consider(kind, root, mountpoint, path, suffix) {
+            if (!(kind in membership)) return
+            path=membership[kind]
+            if (path == "") fail("empty cgroup path")
+            root=decode(root); mountpoint=decode(mountpoint)
+            if (path ~ /[\t\n]/ || mountpoint ~ /[\t\n]/ ||
+                path !~ /^\// || ("/" path "/") ~ /\/\.\.?\//)
+                fail("unsupported cgroup path")
+            if (path == "/" || path == root) suffix=""
+            else if (root == "/") suffix=path
+            else if (index(path, root "/") == 1) suffix=substr(path, length(root)+1)
+            else return
+            if (!(kind in selected) || length(root) < rootlength[kind]) {
+                selected[kind]=mountpoint
+                directory[kind]=(mountpoint == "/" ? "" : mountpoint) suffix
+                if (directory[kind] == "") directory[kind]="/"
+                rootlength[kind]=length(root)
+            }
+        }
+        FILENAME == ARGV[1] {
+            split($0, fields, ":")
+            if (!match($0, /^[^:]*:[^:]*:/)) fail("invalid cgroup membership")
+            path=substr($0, RLENGTH+1)
+            if (fields[1] == "0" && fields[2] == "") membership["v2"]=path
+            if (("," fields[2] ",") ~ /,cpu,/) membership["cpu"]=path
+            if (("," fields[2] ",") ~ /,memory,/) membership["memory"]=path
+            next
+        }
+        {
+            if (split($0, sections, " - ") != 2) next
+            split(sections[1], before, " "); split(sections[2], after, " ")
+            if (after[1] == "cgroup2") consider("v2", before[4], before[5])
+            if (after[1] == "cgroup") {
+                if (("," after[3] ",") ~ /,cpu,/) consider("cpu", before[4], before[5])
+                if (("," after[3] ",") ~ /,memory,/) consider("memory", before[4], before[5])
+            }
+        }
+        END {
+            if (failed) exit 1
+            for (kind in membership) {
+                if (!(kind in selected)) fail("cannot locate " kind " cgroup mount")
+                printf "%s\t%s\t%s\n", kind, selected[kind], directory[kind]
+            }
+        }
+    ' "$proc/self/cgroup" "$proc/self/mountinfo"
+}
+
+# Intersect affinity, host available memory and every visible ancestor limit.
+dotfiles_build_resources() {
+    local proc=$1 cpus=$2 memory groups kind mountpoint directory file quota period extra limit used
+    if ! dotfiles_count "$cpus" 999999 || [ ! -r "$proc/meminfo" ]; then
+        printf 'dotfiles: cannot determine CPU or memory availability\n' >&2
+        return 1
+    fi
+    memory=$(command awk '
+        /^(MemTotal|MemAvailable|MemFree):/ {
+            if ($2 !~ /^[0-9]+$/ || $3 != "kB") invalid=1
+        }
+        /^MemTotal:/ { total=$2 }
+        /^MemAvailable:/ { available=$2; found=1 }
+        /^MemFree:/ { freefound=1; fallback=$2 }
+        END {
+            if (invalid || total <= 0 || (!found && !freefound)) exit 1
+            if (!found) available=fallback
+            if (available < 0 || available > total) exit 1
+            printf "%.0f\n", available*1024
+        }
+    ' "$proc/meminfo") || {
+        printf 'dotfiles: cannot parse available system memory\n' >&2
+        return 1
+    }
+    groups=$(dotfiles_cgroup_dirs "$proc") || return
+    while IFS=$'\t' read -r kind mountpoint directory; do
+        [ -n "$kind" ] || continue
+        while :; do
+            if [ ! -d "$directory" ] || [ ! -r "$directory" ] || [ ! -x "$directory" ]; then
+                printf 'dotfiles: cgroup directory is unavailable: %s\n' "$directory" >&2
+                return 1
+            fi
+            if [ "$kind" != memory ]; then
+                file=$directory/cpu.max
+                [ "$kind" != cpu ] || file=$directory/cpu.cfs_quota_us
+                if [ -e "$file" ]; then
+                    quota=$(command cat -- "$file") || return
+                    if [ "$kind" = cpu ]; then
+                        period=$(command cat -- "$directory/cpu.cfs_period_us") || return
+                    else
+                        case $quota in *$'\n'*)
+                            printf 'dotfiles: invalid CPU limit in %s\n' "$file" >&2
+                            return 1
+                            ;;
+                        esac
+                        IFS=' ' read -r quota period extra <<<"$quota"
+                        [ -z "$extra" ] || {
+                            printf 'dotfiles: invalid CPU limit in %s\n' "$file" >&2
+                            return 1
+                        }
+                    fi
+                    cpus=$(command awk -v cpus="$cpus" -v quota="$quota" -v period="$period" -v kind="$kind" '
+                        BEGIN {
+                            if (period !~ /^[0-9]+$/ || period+0 <= 0) exit 1
+                            if ((kind == "v2" && quota == "max") || (kind == "cpu" && quota == "-1")) {
+                                print cpus; exit
+                            }
+                            if (quota !~ /^[0-9]+$/ || quota+0 <= 0) exit 1
+                            count=int(quota/period); if (count < 1) count=1
+                            print count < cpus ? count : cpus
+                        }
+                    ') || {
+                        printf 'dotfiles: invalid CPU limit in %s\n' "$file" >&2
+                        return 1
+                    }
+                fi
+            fi
+            if [ "$kind" != cpu ]; then
+                file=$directory/memory.max
+                [ "$kind" != memory ] || file=$directory/memory.limit_in_bytes
+                if [ -e "$file" ]; then
+                    limit=$(command cat -- "$file") || return
+                    if [ "$limit" != max ] || [ "$kind" = memory ]; then
+                        if [ "$kind" = memory ]; then
+                            used=$(command cat -- "$directory/memory.usage_in_bytes") || return
+                        else
+                            used=$(command cat -- "$directory/memory.current") || return
+                        fi
+                        memory=$(command awk -v memory="$memory" -v limit="$limit" -v used="$used" '
+                            BEGIN {
+                                if (limit !~ /^[0-9]+$/ || used !~ /^[0-9]+$/) exit 1
+                                free=limit-used; if (free < 0) free=0
+                                printf "%.0f\n", free < memory ? free : memory
+                            }
+                        ') || {
+                            printf 'dotfiles: invalid memory limit in %s\n' "$file" >&2
+                            return 1
+                        }
+                    fi
+                fi
+            fi
+            [ "$directory" != "$mountpoint" ] || break
+            [ "$directory" != / ] || {
+                printf 'dotfiles: cgroup directory escaped its mount\n' >&2
+                return 1
+            }
+            directory=${directory%/*}
+            directory=${directory:-/}
+        done
+    done <<<"$groups"
+    printf '%s %s\n' "$cpus" "$memory"
+}
+
+# Estimate parallel jobs with a configurable MiB budget, never below one.
+buildjobs() {
+    if [ "$#" -gt 1 ] || ! dotfiles_count "${1-1024}" 999999; then
+        printf 'Usage: buildjobs [MIB_PER_JOB (1..999999; default 1024)]\n' >&2
+        return 2
+    fi
+    dotfiles_require nproc || return 1
+    local cpus resources memory
+    cpus=$(command env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc) || return
+    resources=$(dotfiles_build_resources /proc "$cpus") || return
+    read -r cpus memory <<<"$resources"
+    command awk -v cpus="$cpus" -v memory="$memory" -v budget="$((10#${1-1024}))" '
+        BEGIN {
+            count=int(memory/(budget*1048576))
+            if (count < 1) {
+                print "dotfiles: available memory is below one job budget; recommending one job" > "/dev/stderr"
+                count=1
+            }
+            printf "%.0f\n", count < cpus ? count : cpus
+        }
+    '
+}
+
 # Inspect ELF metadata without ldd, loading libraries or executing the target.
 elfinfo() {
     if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ ! -r "$1" ]; then
@@ -691,6 +987,41 @@ clogs() {
     [ "$follow" -eq 0 ] || options+=(--follow)
     runtime=$(dotfiles_container_runtime) || return
     command "$runtime" logs "${options[@]}" -- "$1"
+}
+
+# Inspect only selected common fields; exclude environment, arguments and labels.
+cinfo() {
+    if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+        printf 'Usage: cinfo CONTAINER\n' >&2
+        return 2
+    fi
+    local runtime format
+    runtime=$(dotfiles_container_runtime) || return
+    format='name={{.Name}}
+image_id={{.Image}}
+state={{.State.Status}}
+exit_code={{.State.ExitCode}}
+restart_count={{.RestartCount}}
+oom_killed={{.State.OOMKilled}}
+memory_bytes={{.HostConfig.Memory}}
+memory_swap_bytes={{.HostConfig.MemorySwap}}
+nano_cpus={{.HostConfig.NanoCpus}}
+cpu_quota={{.HostConfig.CpuQuota}}
+cpu_period={{.HostConfig.CpuPeriod}}
+cpuset_cpus={{.HostConfig.CpusetCpus}}
+pids_limit={{if .HostConfig.PidsLimit}}{{.HostConfig.PidsLimit}}{{else}}default{{end}}'
+    command "$runtime" container inspect --format "$format" -- "$1"
+}
+
+# Report runtime-managed storage without listing secrets or pruning resources.
+cusage() {
+    [ "$#" -eq 0 ] || {
+        printf 'Usage: cusage\n' >&2
+        return 2
+    }
+    local runtime
+    runtime=$(dotfiles_container_runtime) || return
+    command "$runtime" system df
 }
 
 # Print search-path entries without interpreting backslashes.

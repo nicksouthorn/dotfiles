@@ -157,7 +157,8 @@ Exit codes: `0` success, `1` incomplete operation, `2` invalid arguments,
 
 Do not put credentials in the checkout. Generated editor/session state and local
 override files are ignored. Removing old tracked state does not erase Git history.
-Audit logs cover installation and tests, not interactive commands or shell history.
+Audit logs cover installation and tests, not general interactive commands or shell
+history. Explicit `buildrun` invocations additionally create private build logs.
 
 ## Functions and utilities
 
@@ -181,11 +182,16 @@ Shared function definitions are in [shell/functions.sh](shell/functions.sh);
 | `portwho PORT` | Listening TCP/UDP sockets and visible process ownership for one port |
 | `httpcheck URL` | HTTP status, redirects and connection/total timing, using `curl` |
 | `toolchain` | Available compiler/build-tool versions and all shell PATH resolutions |
+| `buildinfo [DIRECTORY]` | Recognised build metadata filenames; never executes project code |
+| `buildjobs [MIB_PER_JOB]` | Parallel-job estimate from CPU availability and memory headroom; default 1024 MiB/job |
+| `buildrun COMMAND [ARGUMENT ...]` | Explicit command execution with live output, private logs, elapsed time and exit status |
 | `elfinfo FILE` | Binary architecture, interpreter, required libraries and RPATH/RUNPATH; uses `file` and GNU `readelf` |
 | `pkgowner FILE` | Installed package ownership using `dpkg-query`, `rpm` or `pacman` |
 | `cps` | Docker/Podman containers, images, status/health and published ports |
 | `cstats [CONTAINER]` | One CPU, memory and I/O snapshot; no continuous stream |
 | `clogs [--follow] CONTAINER [LINES]` | Timestamped container logs; default 200 lines, follow only when requested |
+| `cinfo CONTAINER` | Selected state, image ID, restart/OOM and resource-limit fields; no environment or command arguments |
+| `cusage` | Read-only container/image/volume storage summary; never prunes |
 | `showBlk`, `showGroups [USER]` | `lsblk`; group membership |
 | `showIPS [--public]` | Local `ip` addresses; explicit `--public` uses HTTPS via `curl` |
 | `myip` | External IP only, using the same explicit HTTPS lookup; no local `ip` dependency |
@@ -213,22 +219,28 @@ Edit repeated `mountpoint=` and `service=Label|unit,alternative-unit` entries fo
 your machine. Missing units, inactive units and failed queries are distinguished.
 Piped output contains no ANSI escapes.
 
-### Application, compiler and container diagnostics
+### Application, build and container helpers
 
 ```bash
 svcdiag nginx.service 100
 portwho 443
 httpcheck https://example.com/health
 toolchain
+buildinfo .
+jobs=$(buildjobs 2048) && buildrun make -j"$jobs"
 elfinfo /usr/bin/ls
 pkgowner /usr/bin/ls
 DOTFILES_CONTAINER_RUNTIME=podman cps
 DOTFILES_CONTAINER_RUNTIME=podman cstats my-application
 DOTFILES_CONTAINER_RUNTIME=docker clogs my-application 100
+DOTFILES_CONTAINER_RUNTIME=podman cinfo my-application
+DOTFILES_CONTAINER_RUNTIME=podman cusage
 ```
 
-These helpers are read-only: no service restarts, package refreshes, image pulls,
-container execution or automatic `sudo`. Missing tools, denied permissions and
+The diagnostic helpers are read-only: no service restarts, package refreshes,
+image pulls, container execution or automatic `sudo`. **`buildrun` is the explicit
+execution exception**: it runs exactly the command and arguments you supply, as
+your current user. Missing tools, denied permissions and
 unreachable runtimes are errors, never silently replaced with another backend.
 `portwho` can only show process details available to your current account.
 
@@ -249,6 +261,39 @@ build commands. It disables Go and Rustup automatic toolchain downloads for thes
 queries; custom compiler shims may still consult their own configuration.
 It reports multiple PATH resolutions and returns nonzero if an available tool's
 version query fails.
+
+`buildinfo` checks only the selected directory for Make, CMake, Meson, Ninja,
+Autotools, SCons, Bazel, Cargo, Go, Maven, Gradle, Node and Python project files.
+It does not parse their contents, recurse, infer a safe build command or run
+configure scripts. No recognised files is an explicit nonzero result.
+
+`buildjobs` uses GNU `nproc` (ignoring OpenMP overrides) and Linux procfs. It
+intersects current CPU affinity with visible cgroup v1/v2 CPU quotas, rounded down
+but never below one CPU. It takes the smallest of host `MemAvailable` and each
+visible ancestor's memory-limit headroom (`limit - current usage`). Older kernels
+without `MemAvailable` use `MemFree`. It handles separate controller mounts,
+mount roots, unlimited values and parent limits; malformed/unreadable constraints
+are errors. The MiB/job argument accepts 1-999999. The result is at least one,
+with a warning if even one job exceeds the memory budget. This is a conservative
+snapshot/estimate, **not an OOM guarantee**: project requirements vary, resource
+usage changes, and limits hidden outside a cgroup namespace cannot be inspected.
+Use `jobs=$(buildjobs) && buildrun make -j"$jobs"` so estimation errors prevent
+an unintended unrestricted build.
+
+`buildrun` uses the baseline GNU coreutils tools (`tee`, `mktemp`, `date`, `stat`,
+`mkdir`). Each invocation creates a distinct mode-600 log under
+`${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/builds/`; both the `dotfiles` and
+`builds` directories must be owned by you, mode 700 and not symlinks. The state
+location must be absolute. No existing directory's permissions are changed.
+Combined stdout/stderr is streamed live and logged, with UTC start/end records
+and elapsed seconds. Arguments are passed without `eval`; the header records
+only the command name, not its arguments. **Build output can still contain
+secrets; logs are not redacted or automatically expired.**
+The command's nonzero exit status is retained, including 127 for a missing
+command. Logging failures are explicit and make an otherwise successful run fail.
+Caller options, umask and working directory are unchanged. This is not a sandbox
+or process supervisor; forced interruption may leave an incomplete log.
+
 `elfinfo` needs `file` 5+ and GNU binutils 2.23+; it reads metadata without `ldd`,
 loading target libraries or executing the inspected file.
 `pkgowner` uses GNU `realpath` without following symlinks, preserves literal
@@ -265,6 +310,14 @@ do not grant additional socket permissions just to use these helpers.
 `clogs` accepts 1-10,000 trailing lines; `--follow` explicitly enables streaming
 beyond that initial tail. Reports and logs go to the terminal, not automatic
 audit files, and application logs may contain sensitive information.
+`cinfo` uses container-only inspection and a fixed field allowlist, excluding
+environment, command arguments, labels, mounts and full inspection JSON. Resource
+values retain Docker/Podman units and defaults: memory is bytes, NanoCPUs are
+billionths of a CPU, and quota/period are microseconds; zero/negative/default
+values have runtime-specific meanings. It reports configuration, not effective
+limits imposed by parent cgroups. `cusage` runs `system df` without verbose
+per-object listings or any deletion/prune operation; shared-layer and reclaimable
+space figures are runtime estimates, not guaranteed recoverable disk space.
 
 ## Optional applications
 

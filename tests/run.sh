@@ -7,7 +7,7 @@
 #
 # Author       : Nick Southorn
 # Created      : 2026-12-30
-# Version      : 1.1.0
+# Version      : 1.2.0
 # Last Updated : 2026-12-30
 #
 # =============================================================================
@@ -47,6 +47,7 @@
 # =============================================================================
 # Version  Date        Author          Description
 # -------  ----------  --------------  ---------------------------------------
+# 1.2.0    2026-12-30  Nick Southorn   Test logged builds, cgroup limits and storage reports
 # 1.1.0    2026-12-30  Nick Southorn   Test application, compiler and container diagnostics
 # 1.0.0    2026-12-30  Nick Southorn   Initial release
 #
@@ -497,6 +498,191 @@ elf_diagnostics() {
     reject elfinfo "$binary"
     assert test ! -e "$HOME/executed"
 }
+build_metadata() {
+    . "$REPO/shell/functions.sh"
+    local directory=$HOME/a\ project
+    mkdir "$directory"
+    # shellcheck disable=SC2016 # Literal Make syntax must never be evaluated.
+    printf '$(shell touch "%s/executed")\n' "$HOME" >"$directory/Makefile"
+    printf '#!/bin/sh\ntouch "%s/executed"\n' "$HOME" >"$directory/configure"
+    chmod +x "$directory/configure"
+    touch "$directory/CMakeLists.txt" "$directory/Cargo.toml" "$directory/pyproject.toml"
+    buildinfo "$directory" >"$CASE_DIR/buildinfo"
+    assert contains "$CASE_DIR/buildinfo" "$directory/Makefile"
+    assert contains "$CASE_DIR/buildinfo" "$directory/configure"
+    assert contains "$CASE_DIR/buildinfo" "$directory/pyproject.toml"
+    assert test "$(wc -l <"$CASE_DIR/buildinfo")" -eq 5
+    assert test ! -e "$HOME/executed"
+    (cd "$directory" && buildinfo) >"$CASE_DIR/buildinfo-default"
+    assert contains "$CASE_DIR/buildinfo-default" ./Cargo.toml
+    reject buildinfo "$HOME/missing"
+    reject buildinfo "$HOME" extra
+    reject buildinfo "$HOME"
+}
+# shellcheck disable=SC2016 # The explicit build command expands its own arguments.
+build_logging() {
+    . "$REPO/shell/functions.sh"
+    cd "$CASE_DIR"
+    export XDG_STATE_HOME=$HOME/state\ directory
+    local before options log rc mode
+    umask 027
+    before=$(umask)
+    options=$(set +o)
+    # shellcheck disable=SC2094 # The child polls this stream to prove live output.
+    buildrun bash -c '
+        printf "%s\n" "$1"
+        printf "stderr-message\n" >&2
+        printf "stream-ready\n"
+        for ((i=0; i<100; i++)); do
+            grep -q stream-ready "$2" && exit 0
+            sleep 0.02
+        done
+        exit 99
+    ' _ 'literal * ; $(touch should-not-exist)' "$CASE_DIR/build-output" >"$CASE_DIR/build-output"
+    log=$(find "$XDG_STATE_HOME/dotfiles/builds" -type f)
+    assert test "$(stat -c %a "$log")" = 600
+    assert test "$(stat -c %a "$XDG_STATE_HOME/dotfiles/builds")" = 700
+    assert contains "$log" 'literal * ; $(touch should-not-exist)'
+    assert contains "$log" stderr-message
+    assert contains "$log" 'END exit=0 elapsed_seconds='
+    assert contains "$CASE_DIR/build-output" stderr-message
+    assert test ! -e should-not-exist
+    assert test "$(umask)" = "$before"
+    assert test "$(set +o)" = "$options"
+    for mode in on off; do
+        if [ "$mode" = on ]; then set -o pipefail; else set +o pipefail; fi
+        rc=0
+        buildrun bash -c 'exit 7' || rc=$?
+        assert test "$rc" -eq 7
+    done
+    rc=0
+    buildrun "$CASE_DIR/nonexistent-command" || rc=$?
+    assert test "$rc" -eq 127
+    reject buildrun
+    assert test "$(find "$XDG_STATE_HOME/dotfiles/builds" -type f | wc -l)" -eq 4
+}
+# shellcheck disable=SC2016 # Test-owned command and logger fixtures.
+build_logging_failures() {
+    . "$REPO/shell/functions.sh"
+    export XDG_STATE_HOME=$HOME/state
+    mkdir -p "$XDG_STATE_HOME/dotfiles"
+    chmod 755 "$XDG_STATE_HOME/dotfiles"
+    reject buildrun touch "$HOME/executed"
+    assert test ! -e "$HOME/executed"
+    chmod 700 "$XDG_STATE_HOME/dotfiles"
+    mkdir "$HOME/elsewhere"
+    ln -s "$HOME/elsewhere" "$XDG_STATE_HOME/dotfiles/builds"
+    reject buildrun touch "$HOME/executed"
+    assert test ! -e "$HOME/executed"
+    rm "$XDG_STATE_HOME/dotfiles/builds"
+    stub tee 'cat >/dev/null; exit 73'
+    local rc=0
+    buildrun true 2>"$CASE_DIR/log-error" || rc=$?
+    assert test "$rc" -eq 1
+    assert contains "$CASE_DIR/log-error" 'build output logging failed'
+    rc=0
+    buildrun bash -c 'exit 7' || rc=$?
+    assert test "$rc" -eq 7
+    stub tee '/usr/bin/tee "$@"; chmod 400 -- "${!#}"'
+    reject buildrun true 2>"$CASE_DIR/footer-error"
+    assert contains "$CASE_DIR/footer-error" 'cannot complete build log'
+    touch "$HOME/unwritable-log"
+    chmod 400 "$HOME/unwritable-log"
+    stub mktemp 'printf "%s\n" "$HOME/unwritable-log"'
+    reject buildrun touch "$HOME/executed"
+    assert test ! -e "$HOME/executed"
+}
+
+# Construct procfs and a cgroup-v2 hierarchy, including an escaped mount name.
+resource_fixture() {
+    RESOURCE_PROC=$CASE_DIR/proc
+    RESOURCE_GROUP=$CASE_DIR/cgroup\ space
+    mkdir -p "$RESOURCE_PROC/self" "$RESOURCE_GROUP/parent/child"
+    printf 'MemTotal: 8388608 kB\nMemAvailable: 6291456 kB\nMemFree: 131072 kB\n' >"$RESOURCE_PROC/meminfo"
+    printf '0::/parent/child\n' >"$RESOURCE_PROC/self/cgroup"
+    printf '1 0 0:1 / %s rw - cgroup2 cgroup rw\n' \
+        "${RESOURCE_GROUP// /\\040}" >"$RESOURCE_PROC/self/mountinfo"
+}
+build_resources_v2() {
+    . "$REPO/shell/functions.sh"
+    resource_fixture
+    printf 'max 100000\n' >"$RESOURCE_GROUP/parent/child/cpu.max"
+    printf '250000 100000\n' >"$RESOURCE_GROUP/parent/cpu.max"
+    printf '4294967296\n' >"$RESOURCE_GROUP/parent/memory.max"
+    printf '3221225472\n' >"$RESOURCE_GROUP/parent/memory.current"
+    printf 'max\n' >"$RESOURCE_GROUP/parent/child/memory.max"
+    assert test "$(dotfiles_build_resources "$RESOURCE_PROC" 8)" = '2 1073741824'
+    printf '75000 100000\n' >"$RESOURCE_GROUP/cpu.max"
+    assert test "$(dotfiles_build_resources "$RESOURCE_PROC" 8)" = '1 1073741824'
+    printf '5368709120\n' >"$RESOURCE_GROUP/parent/memory.current"
+    assert test "$(dotfiles_build_resources "$RESOURCE_PROC" 8)" = '1 0'
+    printf '0::/\n' >"$RESOURCE_PROC/self/cgroup"
+    printf '1 0 0:1 /namespace/root %s rw - cgroup2 cgroup rw\n' \
+        "${RESOURCE_GROUP// /\\040}" >"$RESOURCE_PROC/self/mountinfo"
+    assert test "$(dotfiles_build_resources "$RESOURCE_PROC" 8)" = '1 6442450944'
+}
+build_resources_v1() {
+    . "$REPO/shell/functions.sh"
+    resource_fixture
+    mkdir -p "$RESOURCE_GROUP/cpu/tasks/child" "$RESOURCE_GROUP/memory/tasks/child"
+    printf '2:cpu,cpuacct:/namespace/tasks/child\n3:memory:/namespace/tasks/child\n' >"$RESOURCE_PROC/self/cgroup"
+    printf '1 0 0:1 /namespace %s/cpu rw - cgroup cgroup rw,cpu,cpuacct\n' \
+        "${RESOURCE_GROUP// /\\040}" >"$RESOURCE_PROC/self/mountinfo"
+    printf '2 0 0:2 /namespace %s/memory rw - cgroup cgroup rw,memory\n' \
+        "${RESOURCE_GROUP// /\\040}" >>"$RESOURCE_PROC/self/mountinfo"
+    printf '%s\n' -1 >"$RESOURCE_GROUP/cpu/cpu.cfs_quota_us"
+    printf '100000\n' >"$RESOURCE_GROUP/cpu/cpu.cfs_period_us"
+    printf '300000\n' >"$RESOURCE_GROUP/cpu/tasks/cpu.cfs_quota_us"
+    printf '100000\n' >"$RESOURCE_GROUP/cpu/tasks/cpu.cfs_period_us"
+    printf '9223372036854771712\n' >"$RESOURCE_GROUP/memory/memory.limit_in_bytes"
+    printf '1073741824\n' >"$RESOURCE_GROUP/memory/memory.usage_in_bytes"
+    printf '3221225472\n' >"$RESOURCE_GROUP/memory/tasks/memory.limit_in_bytes"
+    printf '1073741824\n' >"$RESOURCE_GROUP/memory/tasks/memory.usage_in_bytes"
+    assert test "$(dotfiles_build_resources "$RESOURCE_PROC" 8)" = '3 2147483648'
+    assert test "$(dotfiles_build_resources "$RESOURCE_PROC" 2)" = '2 2147483648'
+}
+build_resource_errors() {
+    . "$REPO/shell/functions.sh"
+    resource_fixture
+    printf '0 100000\n' >"$RESOURCE_GROUP/cpu.max"
+    reject dotfiles_build_resources "$RESOURCE_PROC" 8
+    printf 'max 100000 extra\n' >"$RESOURCE_GROUP/cpu.max"
+    reject dotfiles_build_resources "$RESOURCE_PROC" 8
+    printf 'max 100000\n' >"$RESOURCE_GROUP/cpu.max"
+    printf 'invalid\n' >"$RESOURCE_GROUP/memory.max"
+    printf '0\n' >"$RESOURCE_GROUP/memory.current"
+    reject dotfiles_build_resources "$RESOURCE_PROC" 8
+    printf '1048576\n' >"$RESOURCE_GROUP/memory.max"
+    chmod 000 "$RESOURCE_GROUP/memory.current"
+    reject dotfiles_build_resources "$RESOURCE_PROC" 8
+    chmod 600 "$RESOURCE_GROUP/memory.current"
+    printf '0::/../escape\n' >"$RESOURCE_PROC/self/cgroup"
+    reject dotfiles_build_resources "$RESOURCE_PROC" 8
+    printf '0::/missing\n' >"$RESOURCE_PROC/self/cgroup"
+    reject dotfiles_build_resources "$RESOURCE_PROC" 8
+    : >"$RESOURCE_PROC/self/cgroup"
+    assert test "$(dotfiles_build_resources "$RESOURCE_PROC" 8)" = '8 6442450944'
+    printf 'MemTotal: 8388608 kB\nMemFree: 131072 kB\n' >"$RESOURCE_PROC/meminfo"
+    assert test "$(dotfiles_build_resources "$RESOURCE_PROC" 8)" = '8 134217728'
+    printf 'MemTotal: 8388608 kB\nMemAvailable: invalid kB\n' >"$RESOURCE_PROC/meminfo"
+    reject dotfiles_build_resources "$RESOURCE_PROC" 8
+}
+# shellcheck disable=SC2119,SC2016 # No-argument report and test-owned nproc fixture.
+build_job_budgets() {
+    . "$REPO/shell/functions.sh"
+    local fixture_resources='8 6442450944'
+    dotfiles_build_resources() { printf '%s\n' "$fixture_resources"; }
+    stub nproc '[[ ! ${OMP_NUM_THREADS+x} && ! ${OMP_THREAD_LIMIT+x} ]] || exit 99; printf "8\n"'
+    assert test "$(OMP_NUM_THREADS=99 OMP_THREAD_LIMIT=1 buildjobs)" = 6
+    assert test "$(buildjobs 512)" = 8
+    assert test "$(buildjobs 002048)" = 3
+    fixture_resources='8 1048575'
+    assert test "$(buildjobs 1 2>"$CASE_DIR/low-memory")" = 1
+    assert contains "$CASE_DIR/low-memory" 'below one job budget'
+    reject buildjobs 0
+    reject buildjobs 1000000
+    reject buildjobs 1 extra
+}
 # shellcheck disable=SC2016 # Positional arguments are expanded by the child Bash.
 package_ownership() {
     . "$REPO/shell/functions.sh"
@@ -538,11 +724,22 @@ container_diagnostics() {
         clogs --follow app-name 000010 >"$CASE_DIR/logs"
         assert contains "$CASE_DIR/logs" '--follow'
         assert contains "$CASE_DIR/logs" 10
+        cinfo '--literal-container' >"$CASE_DIR/info"
+        assert contains "$CASE_DIR/info" 'container'
+        assert contains "$CASE_DIR/info" 'inspect'
+        assert contains "$CASE_DIR/info" 'oom_killed={{.State.OOMKilled}}'
+        assert contains "$CASE_DIR/info" 'nano_cpus={{.HostConfig.NanoCpus}}'
+        assert test "$(tail -n 2 "$CASE_DIR/info")" = $'--\n--literal-container'
+        reject grep -qE 'Config[.](Env|Cmd|Labels)|json [.]' "$CASE_DIR/info"
+        assert test "$(cusage)" = $'system\ndf'
     done
     reject clogs app-name ''
     reject clogs app-name 10001
     reject clogs --follow
     reject cstats ''
+    reject cinfo ''
+    reject cinfo app extra
+    reject cusage prune
     ln -s "$(command -v bash)" "$CASE_DIR/stub/bash"
     mv "$CASE_DIR/stub/podman" "$CASE_DIR/stub/hidden-podman"
     env -u DOTFILES_CONTAINER_RUNTIME PATH="$CASE_DIR/stub" \
@@ -560,6 +757,8 @@ container_diagnostics() {
     assert test "$rc" -eq 125
     reject cstats
     reject clogs app-name
+    reject cinfo app-name
+    reject cusage
 }
 extract_spaces() {
     . "$REPO/shell/functions.sh"
@@ -701,6 +900,14 @@ vim_baseline() {
 }
 zsh_baseline() {
     install_core --profile zsh
+    resource_fixture
+    export RESOURCE_PROC
+    printf '250000 100000\n' >"$RESOURCE_GROUP/parent/cpu.max"
+    printf '2147483648\n' >"$RESOURCE_GROUP/parent/memory.max"
+    printf '1073741824\n' >"$RESOURCE_GROUP/parent/memory.current"
+    mkdir "$HOME/logger-failure"
+    printf '#!/bin/sh\ncat >/dev/null\nexit 73\n' >"$HOME/logger-failure/tee"
+    chmod +x "$HOME/logger-failure/tee"
     # shellcheck disable=SC2016 # Expanded by the fixture's Bash.
     stub curl 'case "${!#}" in
         *api.ipify.org) printf "203.0.113.1" ;;
@@ -752,6 +959,27 @@ zsh_baseline() {
         [[ $(cps) = *"{{.Status}}"* ]]
         [[ $(cstats app) = *--no-stream* ]]
         [[ $(clogs --follow app 000010) = *--follow* ]]
+        [[ $(cinfo app) = *"nano_cpus={{.HostConfig.NanoCpus}}"* ]]
+        [[ $(cusage) = $'"'"'system\ndf'"'"' ]]
+        touch "$HOME/Makefile"
+        [[ $(buildinfo "$HOME") = *Makefile* ]]
+        buildrun printf "%s\n" "a quoted argument" >"$HOME/build-output"
+        [[ $(cat "$HOME/build-output") = "a quoted argument" ]]
+        setopt PIPE_FAIL
+        rc=0
+        buildrun sh -c "exit 7" || rc=$?
+        [[ $rc = 7 ]]
+        unsetopt PIPE_FAIL
+        rc=0
+        buildrun sh -c "exit 9" || rc=$?
+        [[ $rc = 9 ]]
+        [[ ! -o PIPE_FAIL ]]
+        rc=0
+        PATH="$HOME/logger-failure:$PATH" buildrun true || rc=$?
+        [[ $rc = 1 ]]
+        [[ $(dotfiles_build_resources "$RESOURCE_PROC" 8) = "2 1073741824" ]]
+        dotfiles_build_resources() { print -r -- "8 2147483648" }
+        [[ $(buildjobs) = 2 ]]
     ' >"$CASE_DIR/out"
     assert contains "$CASE_DIR/out" extract
     assert contains "$CASE_DIR/out" 'a%20%26%20b'
@@ -796,6 +1024,13 @@ test_case 'service diagnostics bound logs and report unavailable units' service_
 test_case 'application network diagnostics validate targets and preserve failures' application_network_diagnostics
 test_case 'compiler diagnostics report resolutions and failed version queries' compiler_diagnostics
 test_case 'ELF diagnostics never execute the inspected file' elf_diagnostics
+test_case 'build metadata is detected without execution' build_metadata
+test_case 'build logs stream output and preserve arguments, status and shell options' build_logging
+test_case 'build logging rejects unsafe paths and propagates log failures' build_logging_failures
+test_case 'cgroup v2 resources include visible parent limits and namespaces' build_resources_v2
+test_case 'cgroup v1 resources include mount roots and large unlimited limits' build_resources_v1
+test_case 'malformed and unreadable resource constraints are explicit errors' build_resource_errors
+test_case 'job budgets respect CPU and memory bounds without OpenMP overrides' build_job_budgets
 test_case 'package ownership supports distro backends and literal paths' package_ownership
 test_case 'container diagnostics require runtime selection and bound output' container_diagnostics
 test_case 'archives with spaces extract without overwriting' extract_spaces
