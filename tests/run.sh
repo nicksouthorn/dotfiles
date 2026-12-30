@@ -345,6 +345,7 @@ headless_helpers() {
     assert test "$(COLUMNS=12 printHr)" = '============'
     assert test "$(COLUMNS=000018 printHr | wc -L)" -eq 18
 }
+# shellcheck disable=SC2119 # myip deliberately accepts no arguments.
 explicit_network_query() {
     . "$REPO/shell/functions.sh"
     stub ip 'printf "lo UNKNOWN 127.0.0.1/8\\n"'
@@ -356,6 +357,48 @@ explicit_network_query() {
     assert contains "$CASE_DIR/public" 'Public IP: 203.0.113.1'
     assert test -f "$HOME/public-query"
     reject showIPS --public unexpected
+    assert test "$(myip)" = '203.0.113.1'
+    reject myip unexpected
+    stub curl 'printf "lookup failed\\n" >&2; exit 22'
+    reject myip >"$CASE_DIR/failed-ip"
+    assert test ! -s "$CASE_DIR/failed-ip"
+    stub curl 'printf "<html>error</html>"'
+    reject myip >"$CASE_DIR/invalid-ip"
+    assert test ! -s "$CASE_DIR/invalid-ip"
+}
+# shellcheck disable=SC2119 # cls and ports deliberately accept no arguments.
+terminal_and_ports() {
+    . "$REPO/shell/functions.sh"
+    stub clear 'printf "screen cleared"; exit 0'
+    cls >"$CASE_DIR/clear"
+    assert test "$(cat "$CASE_DIR/clear")" = $'screen cleared\e[3J'
+    stub clear 'exit 1'
+    reject cls >"$CASE_DIR/failed-clear"
+    assert test ! -s "$CASE_DIR/failed-clear"
+    stub ss 'printf "listening sockets\\n"'
+    assert test "$(ports)" = 'listening sockets'
+    stub ss 'printf "socket query failed\\n" >&2; exit 1'
+    reject ports
+    reject cls unexpected
+    reject ports unexpected
+}
+directory_search_helpers() {
+    . "$REPO/shell/functions.sh"
+    mkdir "$HOME/Mixed Case Directory" "$HOME/-leading"
+    printf 'content\n' >"$HOME/Mixed Case File"
+    (
+        cd "$HOME"
+        assert test "$(fd 'mixed case')" = './Mixed Case Directory'
+        assert test "$(ff 'mixed case')" = './Mixed Case File'
+        dirsize -leading >"$CASE_DIR/size"
+        assert contains "$CASE_DIR/size" '-leading'
+        reject dirsize 'Mixed Case File'
+        reject dirsize missing
+        reject dirsize
+        reject fd ''
+        reject ff
+        reject ff one two
+    )
 }
 extract_spaces() {
     . "$REPO/shell/functions.sh"
@@ -496,6 +539,9 @@ vim_baseline() {
 }
 zsh_baseline() {
     install_core --profile zsh
+    stub curl 'printf "203.0.113.1"'
+    stub clear 'printf "cleared"'
+    stub ss 'printf "listeners"'
     # Expansions belong to the child Zsh, not the Bash test runner.
     # shellcheck disable=SC2016
     "$ZSH_BIN" -f -ic '
@@ -512,6 +558,15 @@ zsh_baseline() {
         [[ $(showGroups | wc -l) -ge 1 ]]
         [[ $(printHr | wc -L) -gt 0 ]]
         [[ $(DOTFILES_PACKAGE_MANAGER=unsupported showNUp 2>/dev/null) = "" ]]
+        [[ $(myip) = 203.0.113.1 ]]
+        [[ $(ports) = listeners ]]
+        [[ $(cls) = $'"'"'cleared\e[3J'"'"' ]]
+        mkdir "$HOME/Find Me"
+        printf "content\n" >"$HOME/Find Me.txt"
+        cd "$HOME"
+        [[ $(fd "find me") = "./Find Me" ]]
+        [[ $(ff "find me") = "./Find Me.txt" ]]
+        dirsize "Find Me" >/dev/null
     ' >"$CASE_DIR/out"
     assert contains "$CASE_DIR/out" extract
     assert contains "$CASE_DIR/out" 'a%20%26%20b'
@@ -550,6 +605,8 @@ test_case 'unique backups support spaces and leading hyphens' backup_spaces
 test_case 'file comparisons keep data separate from errors' comparison_files
 test_case 'headless helpers and URL encoding' headless_helpers
 test_case 'public IP queries require explicit consent' explicit_network_query
+test_case 'terminal and port helpers preserve command failures' terminal_and_ports
+test_case 'directory helpers validate input and handle spaced names' directory_search_helpers
 test_case 'archives with spaces extract without overwriting' extract_spaces
 test_case 'disk reporting and configuration validation' disk_report
 test_case 'service aliases and missing/failed states' service_report

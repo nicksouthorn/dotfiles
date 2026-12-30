@@ -7,7 +7,7 @@
 #
 # Author       : Nick Southorn
 # Created      : 2026-12-30
-# Version      : 2.0.0
+# Version      : 2.1.0
 # Last Updated : 2026-12-30
 #
 # =============================================================================
@@ -48,6 +48,7 @@
 # =============================================================================
 # Version  Date        Author          Description
 # -------  ----------  --------------  ---------------------------------------
+# 2.1.0    2026-12-30  Nick Southorn   Add terminal, port and file-search helpers
 # 2.0.0    2026-12-30  Nick Southorn   Validate and share legacy helper functions
 #
 # =============================================================================
@@ -110,15 +111,48 @@ showIPS() {
     dotfiles_require ip || return 1
     command ip -brief address show || return 1
     if [ "${1-}" = --public ]; then
-        dotfiles_require curl || return 1
         local address
-        address=$(curl --fail --silent --show-error --max-time 10 https://api.ipify.org) || return 1
-        case $address in '' | *[!0-9a-fA-F:.]*)
-            printf 'dotfiles: unexpected public IP response\n' >&2; return 1
-            ;;
-        esac
+        address=$(dotfiles_public_ip) || return 1
         printf 'Public IP: %s\n' "$address"
     fi
+}
+
+# Share the explicit HTTPS lookup without requiring local networking tools.
+dotfiles_public_ip() {
+    dotfiles_require curl || return 1
+    local address
+    address=$(command curl --fail --silent --show-error --max-time 10 https://api.ipify.org) || return 1
+    case $address in '' | *[!0-9a-fA-F:.]*)
+        printf 'dotfiles: unexpected public IP response\n' >&2; return 1
+        ;;
+    esac
+    printf '%s\n' "$address"
+}
+
+# Print only the external IP; network access happens only when explicitly called.
+myip() {
+    [ "$#" -eq 0 ] || {
+        printf 'Usage: myip\n' >&2; return 2
+    }
+    dotfiles_public_ip
+}
+
+# Clear the terminal and its scrollback only after clear succeeds.
+cls() {
+    [ "$#" -eq 0 ] || {
+        printf 'Usage: cls\n' >&2; return 2
+    }
+    dotfiles_require clear || return 1
+    command clear && printf '\033[3J'
+}
+
+# List listening TCP and UDP sockets numerically, without elevated privileges.
+ports() {
+    [ "$#" -eq 0 ] || {
+        printf 'Usage: ports\n' >&2; return 2
+    }
+    dotfiles_require ss || return 1
+    command ss -tuln
 }
 
 # Print a terminal-width rule; work without terminfo or a terminal.
@@ -174,6 +208,30 @@ findAndSum() {
         printf 'Usage: findAndSum [DIRECTORY]\n' >&2; return 2
     }
     command du -sk -- "${1:-.}"
+}
+
+# Summarise one directory in human-readable units, including leading-hyphen paths.
+dirsize() {
+    [ "$#" -eq 1 ] && [ -d "$1" ] || {
+        printf 'Usage: dirsize DIRECTORY\n' >&2; return 2
+    }
+    command du -sh -- "$1"
+}
+
+# Find directories below the current directory by case-insensitive name pattern.
+fd() {
+    [ "$#" -eq 1 ] && [ -n "$1" ] || {
+        printf 'Usage: fd NAME_PATTERN\n' >&2; return 2
+    }
+    command find . -type d -iname "*$1*"
+}
+
+# Find regular files below the current directory by case-insensitive name pattern.
+ff() {
+    [ "$#" -eq 1 ] && [ -n "$1" ] || {
+        printf 'Usage: ff NAME_PATTERN\n' >&2; return 2
+    }
+    command find . -type f -iname "*$1*"
 }
 
 # Compare sorted lines without mixing errors into data; output is explicit.

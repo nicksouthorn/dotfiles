@@ -173,8 +173,13 @@ Shared function definitions are in [shell/functions.sh](shell/functions.sh);
 | `lbkp FILE` | Unique sibling backup; quotes spaces and leading hyphens |
 | `commShowSimilar A B [NEW_FILE]` | Sorted intersection; refuses an existing output file |
 | `findAndSum [DIR]` | Allocated usage in KiB using `du`, not summed apparent sizes |
+| `dirsize DIRECTORY` | Human-readable directory size using `du` |
+| `fd NAME_PATTERN`, `ff NAME_PATTERN` | Case-insensitive directory/file search below the current directory; accepts filename globs |
+| `cls` | Clear the screen and scrollback using `clear` and a terminal escape sequence |
+| `ports` | Numeric listening TCP/UDP sockets using `ss` (iproute2) |
 | `showBlk`, `showGroups [USER]` | `lsblk`; group membership |
 | `showIPS [--public]` | Local `ip` addresses; explicit `--public` uses HTTPS via `curl` |
+| `myip` | External IP only, using the same explicit HTTPS lookup; no local `ip` dependency |
 | `ddg WORDS...` | Encoded search URL; launches `xdg-open` only in a graphical session |
 | `extract [-C DIR] ARCHIVE...` | New output directory per archive; preserves original archives |
 | `monitorSize` | X11 `xrandr`; explicit error for headless/Wayland sessions |
