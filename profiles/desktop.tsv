@@ -1,0 +1,11 @@
+# Mutable application configuration is seeded, not linked to the checkout.
+exec	bin/desktop.sh	.local/bin/dotfiles-desktop
+copy	.config/openbox/menu.xml	.config/openbox/menu.xml
+copy	.config/picom/picom.conf	.config/picom/picom.conf
+copy	.config/compton/compton.conf	.config/compton/compton.conf
+copy	.config/termite/config	.config/termite/config
+copy	.config/htop/htoprc	.config/htop/htoprc
+copy	.config/openbox/lxde-rc.xml	.config/openbox/lxde-rc.xml
+copy	.config/neofetch/config.conf	.config/neofetch/config.conf
+copy	.config/fastfetch/config.jsonc	.config/fastfetch/config.jsonc
+copy	.config/conky/conky.conf	.config/conky/conky.conf

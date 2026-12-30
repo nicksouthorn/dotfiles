@@ -1,0 +1,397 @@
+# shellcheck shell=bash
+# =============================================================================
+# SCRIPT INFORMATION
+# =============================================================================
+# File Name    : functions.sh
+# Description  : Validated, on-demand helpers shared by Bash and Zsh
+#
+# Author       : Nick Southorn
+# Created      : 2026-12-30
+# Version      : 2.0.0
+# Last Updated : 2026-12-30
+#
+# =============================================================================
+# ENVIRONMENT & DEPENDENCIES
+# =============================================================================
+# Language     : Shell syntax shared by Bash and Zsh
+# Runtime      : Bash 4.2+ or Zsh 5+
+# Platform     : Linux; capabilities are detected instead of assuming a distro
+# Dependencies : Optional tools are checked when their helper is called;
+#                see README.md for the per-function requirements.
+# Permissions  : User access; update queries never elevate or refresh metadata
+#
+# =============================================================================
+# DESCRIPTION
+# =============================================================================
+# Provide directory, network, archive, history, file and update conveniences.
+# Loading this file performs no external commands, network requests or changes.
+# Backups never overwrite a previous backup. Extraction uses a separate directory
+# per archive, but is not a sandbox: extract only archives from trusted sources.
+#
+# =============================================================================
+# USAGE
+# =============================================================================
+# Syntax:
+#   . "$HOME/.config/dotfiles/functions.sh"
+# Arguments:
+#   Call an individual helper with its documented arguments below
+# Examples:
+#   lbkp "notes with spaces.txt"
+#   extract -C "$HOME/Downloads" archive.tar.gz
+#   showIPS --public
+# Input        : Explicit function arguments and optional shell history
+# Output       : Console reports or explicitly requested files/network queries
+# Exit Status  : 0 success, nonzero invalid input or failed operation
+#
+# =============================================================================
+# CHANGE HISTORY
+# =============================================================================
+# Version  Date        Author          Description
+# -------  ----------  --------------  ---------------------------------------
+# 2.0.0    2026-12-30  Nick Southorn   Validate and share legacy helper functions
+#
+# =============================================================================
+
+# Report a missing optional tool only when its function is actually requested.
+dotfiles_require() {
+    command -v "$1" >/dev/null 2>&1 || {
+        printf 'dotfiles: required command not found: %s\n' "$1" >&2
+        return 1
+    }
+}
+
+# Require a positive bounded decimal count without interpreting shell arithmetic.
+dotfiles_count() {
+    case ${1-} in '' | *[!0-9]*) return 1 ;; esac
+    [ "${#1}" -le 6 ] && [ "$1" -gt 0 ] && [ "$1" -le "${2:-65536}" ]
+}
+
+# Print N uppercase sample characters; not intended for secrets or passwords.
+genRandomText() {
+    if [ "$#" -ne 1 ] || ! dotfiles_count "$1" 65536; then
+        printf 'Usage: genRandomText COUNT (1..65536)\n' >&2; return 2
+    fi
+    local n=$((10#$1)) value alphabet=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    while [ "$n" -gt 0 ]; do
+        value=$((RANDOM % 26))
+        printf '%s' "${alphabet:$value:1}"
+        n=$((n - 1))
+    done
+    printf '\n'
+}
+
+# Return what percentage PART is of TOTAL; reject a zero denominator.
+wpoxiy() {
+    [ "$#" -eq 2 ] || {
+        printf 'Usage: wpoxiy TOTAL PART\n' >&2; return 2
+    }
+    awk -v total="$1" -v part="$2" 'BEGIN {
+        number = "^-?[0-9]+([.][0-9]+)?$"
+        if (total !~ number || part !~ number || total + 0 == 0) exit 2
+        printf "%.2f%%\n", part * 100 / total
+    }' || {
+        printf 'dotfiles: provide numeric TOTAL (nonzero) and PART\n' >&2; return 2
+    }
+}
+
+# List a portable baseline of block-device columns, with a simpler fallback.
+showBlk() {
+    dotfiles_require lsblk || return 1
+    command lsblk -o NAME,TYPE,FSTYPE,LABEL,SIZE,MOUNTPOINT 2>/dev/null ||
+        command lsblk
+}
+
+# List local addresses; contact a public-IP service only for explicit --public.
+showIPS() {
+    case $#:${1-} in 0: | 1:--public) ;; *)
+        printf 'Usage: showIPS [--public]\n' >&2; return 2
+        ;;
+    esac
+    dotfiles_require ip || return 1
+    command ip -brief address show || return 1
+    if [ "${1-}" = --public ]; then
+        dotfiles_require curl || return 1
+        local address
+        address=$(curl --fail --silent --show-error --max-time 10 https://api.ipify.org) || return 1
+        case $address in '' | *[!0-9a-fA-F:.]*)
+            printf 'dotfiles: unexpected public IP response\n' >&2; return 1
+            ;;
+        esac
+        printf 'Public IP: %s\n' "$address"
+    fi
+}
+
+# Print a terminal-width rule; work without terminfo or a terminal.
+printHr() {
+    local width=${COLUMNS:-}
+    if ! dotfiles_count "$width" 500; then
+        width=80
+        if [ -t 1 ] && [ -n "${TERM-}" ] && command -v tput >/dev/null 2>&1; then
+            width=$(tput cols 2>/dev/null) || width=80
+            dotfiles_count "$width" 500 || width=80
+        fi
+    fi
+    printf '%*s\n' "$((10#$width))" '' | tr ' ' '='
+}
+
+# Back up one regular file to a unique sibling, even within the same second.
+lbkp() {
+    [ "$#" -eq 1 ] && [ -f "$1" ] && [ ! -L "$1" ] || {
+        printf 'Usage: lbkp FILE (a regular, non-symlink file)\n' >&2; return 2
+    }
+    local file=$1 backup
+    case $file in /* | ./* | ../*) ;; *) file=./$file ;; esac
+    backup=$(mktemp "${file}.old.$(date -u +%Y%m%dT%H%M%S).XXXXXX") || return 1
+    if ! command cp -p -- "$file" "$backup"; then
+        rm -f -- "$backup"
+        return 1
+    fi
+    printf '%s\n' "$backup"
+}
+
+# Show one group name per line, defaulting to the current account.
+showGroups() {
+    [ "$#" -le 1 ] || {
+        printf 'Usage: showGroups [USER]\n' >&2; return 2
+    }
+    local groups
+    groups=$(id -Gn ${1:+"$1"}) || return 1
+    printf '%s\n' "$groups" | tr ' ' '\n'
+}
+
+# Generate random BYTES and encode as base64; output length is not BYTES.
+genPasswd() {
+    if [ "$#" -ne 1 ] || ! dotfiles_count "$1" 4096; then
+        printf 'Usage: genPasswd BYTES (1..4096; base64 output)\n' >&2; return 2
+    fi
+    dotfiles_require openssl || return 1
+    command openssl rand -base64 "$((10#$1))"
+}
+
+# Report allocated disk usage (KiB), counting each entry once using du.
+findAndSum() {
+    [ "$#" -le 1 ] && [ -d "${1:-.}" ] || {
+        printf 'Usage: findAndSum [DIRECTORY]\n' >&2; return 2
+    }
+    command du -sk -- "${1:-.}"
+}
+
+# Compare sorted lines without mixing errors into data; output is explicit.
+# Usage: commShowSimilar FILE1 FILE2 [NEW_OUTPUT_FILE].
+commShowSimilar() {
+    [ "$#" -ge 2 ] && [ "$#" -le 3 ] && [ -f "$1" ] && [ -f "$2" ] || {
+        printf 'Usage: commShowSimilar FILE1 FILE2 [NEW_OUTPUT_FILE]\n' >&2; return 2
+    }
+    local work result
+    work=$(mktemp -d) || return 1
+    if ! LC_ALL=C sort -- "$1" >"$work/a" ||
+        ! LC_ALL=C sort -- "$2" >"$work/b" ||
+        ! LC_ALL=C comm -12 "$work/a" "$work/b" >"$work/result"; then
+        rm -rf -- "$work"
+        return 1
+    fi
+    if [ "$#" -eq 3 ]; then
+        if ! (
+            set -C
+            cat "$work/result" >"$3"
+        ); then
+            printf 'dotfiles: output exists or is not writable: %s\n' "$3" >&2
+            rm -rf -- "$work"
+            return 1
+        fi
+    fi
+    cat "$work/result"
+    result=$?
+    rm -rf -- "$work"
+    return "$result"
+}
+
+# URL-encode UTF-8 bytes and open a search, or print its URL on headless systems.
+ddg() {
+    [ "$#" -gt 0 ] || {
+        printf 'Usage: ddg SEARCH WORDS...\n' >&2; return 2
+    }
+    local text="$*" url='https://duckduckgo.com/?q=' char encoded i LC_ALL=C
+    for ((i = 0; i < ${#text}; i++)); do
+        char=${text:$i:1}
+        case $char in
+            [a-zA-Z0-9.~_-]) url=$url$char ;;
+            *)
+                printf -v encoded '%%%02X' "'$char"
+                url=$url$encoded
+                ;;
+        esac
+    done
+    if [ -n "${DISPLAY-}${WAYLAND_DISPLAY-}" ] && command -v xdg-open >/dev/null 2>&1; then
+        command xdg-open "$url"
+    else
+        printf '%s\n' "$url"
+    fi
+}
+
+# Count first command words in displayed history lines, independent of timestamps.
+# This is a convenience summary, not a parser for compound/multiline shell code.
+topTen() {
+    local lines
+    lines=$(fc -ln 1 2>/dev/null) || {
+        printf 'dotfiles: shell history is unavailable\n' >&2; return 1
+    }
+    printf '%s\n' "$lines" | awk 'NF { n[$1]++ } END { for (c in n) print n[c], c }' |
+        sort -rn | head -n 10
+}
+
+# Extract trusted archives into new per-archive directories; preserve originals.
+extract() {
+    local out=. archive base dest tool
+    if [ "${1-}" = -C ]; then
+        [ "$#" -ge 3 ] || {
+            printf 'Usage: extract [-C DIRECTORY] ARCHIVE...\n' >&2; return 2
+        }
+        out=$2; shift 2
+    fi
+    [ "$#" -gt 0 ] && [ -d "$out" ] || {
+        printf 'Usage: extract [-C DIRECTORY] ARCHIVE...\n' >&2; return 2
+    }
+    for archive in "$@"; do
+        [ -f "$archive" ] || {
+            printf 'dotfiles: archive not found: %s\n' "$archive" >&2; return 1
+        }
+        case $archive in /* | ./* | ../*) ;; *) archive=./$archive ;; esac
+        base=${archive##*/}
+        dest=$out/$base.extracted
+        case $archive in
+            *.tar | *.tar.gz | *.tgz | *.tar.bz2 | *.tbz2 | *.tar.xz | *.txz) tool=tar ;;
+            *.zip) tool=unzip ;;
+            *.gz) tool=gzip ;;
+            *.bz2) tool=bzip2 ;;
+            *.xz) tool=xz ;;
+            *.rar) tool=unrar ;;
+            *.7z | *.arj | *.cab | *.chm | *.deb | *.dmg | *.iso | *.lzh | *.msi | *.rpm | *.udf | *.wim | *.xar) tool=7z ;;
+            *.exe) tool=cabextract ;;
+            *.Z) tool='uncompress' ;;
+            *)
+                printf 'dotfiles: unsupported archive: %s\n' "$archive" >&2; return 2
+                ;;
+        esac
+        dotfiles_require "$tool" || return 1
+        mkdir -- "$dest" || {
+            printf 'dotfiles: extraction directory must be new: %s\n' "$dest" >&2; return 1
+        }
+        case $tool in
+            tar) command tar --no-same-owner --no-same-permissions -xf "$archive" -C "$dest" ;;
+            unzip) command unzip -n "$archive" -d "$dest" ;;
+            gzip) command gzip -dc -- "$archive" >"$dest/${base%.gz}" ;;
+            bzip2) command bzip2 -dc -- "$archive" >"$dest/${base%.bz2}" ;;
+            xz) command xz -dc -- "$archive" >"$dest/${base%.xz}" ;;
+            uncompress) command uncompress -c "$archive" >"$dest/${base%.Z}" ;;
+            unrar) command unrar x -o- "$archive" "$dest/" ;;
+            7z) command 7z x -aos "-o$dest" "$archive" ;;
+            cabextract) command cabextract -d "$dest" "$archive" ;;
+        esac || {
+            printf 'dotfiles: extraction failed; partial output retained at %s\n' "$dest" >&2; return 1
+        }
+        printf 'Extracted to %s\n' "$dest"
+    done
+}
+
+# Report monitor geometry only for an available X11 display.
+monitorSize() {
+    if [ "${XDG_SESSION_TYPE-}" = wayland ] || [ -z "${DISPLAY-}" ]; then
+        printf 'dotfiles: monitorSize requires X11; use your Wayland compositor tools\n' >&2
+        return 1
+    fi
+    dotfiles_require xrandr || return 1
+    command xrandr --query
+}
+
+# Normalise cached package-update queries; no sudo or metadata refresh.
+# A subshell contains cleanup traps and locale changes within this one query.
+dotfiles_updates() (
+    local work manager=${DOTFILES_PACKAGE_MANAGER:-auto} rc=0
+    local LC_ALL=C
+    export LC_ALL
+    work=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    if [ "$manager" = auto ]; then
+        if command -v apt-get >/dev/null 2>&1; then
+            manager=apt
+        elif command -v dnf >/dev/null 2>&1; then
+            manager=dnf
+        elif command -v yum >/dev/null 2>&1; then
+            manager=yum
+        elif command -v zypper >/dev/null 2>&1; then
+            manager=zypper
+        elif command -v pacman >/dev/null 2>&1; then
+            manager=pacman
+        else
+            printf 'dotfiles: no supported package manager found\n' >&2; return 1
+        fi
+    fi
+    case $manager in
+        apt) command apt-get -s -o Debug::NoLocking=1 upgrade >"$work/out" 2>"$work/err" || rc=$? ;;
+        dnf | yum) command "$manager" --cacheonly -q check-update >"$work/out" 2>"$work/err" || rc=$? ;;
+        zypper) command zypper --xmlout --non-interactive --no-refresh list-updates >"$work/out" 2>"$work/err" || rc=$? ;;
+        pacman) command pacman -Qu >"$work/out" 2>"$work/err" || rc=$? ;;
+        *)
+            printf 'dotfiles: unsupported package manager: %s\n' "$manager" >&2; return 2
+            ;;
+    esac
+    case $manager:$rc in
+        apt:0 | zypper:0 | pacman:0 | dnf:0 | dnf:100 | yum:0 | yum:100) ;;
+        pacman:1)
+            [ ! -s "$work/err" ] && [ ! -s "$work/out" ] || {
+                cat "$work/err" >&2
+                printf 'dotfiles: cached update query failed (%s)\n' "$rc" >&2; return 1
+            }
+            ;;
+        *)
+            cat "$work/err" >&2
+            printf 'dotfiles: cached update query failed (%s)\n' "$rc" >&2; return 1
+            ;;
+    esac
+    cat "$work/err" >&2
+    case $manager in
+        apt) awk '/^Inst / { print $2 }' "$work/out" ;;
+        dnf | yum) awk 'NF >= 3 && $1 ~ /[.][a-zA-Z0-9_]+$/ { print $1 }' "$work/out" ;;
+        pacman) awk 'NF { print $1 }' "$work/out" ;;
+        zypper)
+            # Zypper's machine output contains one <update> per candidate.
+            awk '/<update / {
+                line=$0
+                sub(/^.* name="/, "", line)
+                sub(/".*$/, "", line)
+                if (line != $0) print line
+            }' "$work/out"
+            ;;
+    esac
+)
+
+# List candidate package names using local metadata; freshness is host-managed.
+showUp() { dotfiles_updates; }
+
+# Count the same normalised records, preserving query failures rather than zero.
+showNUp() {
+    local updates
+    updates=$(dotfiles_updates) || return 1
+    printf '%s\n' "$updates" | awk 'NF { n++ } END { print n+0 }'
+}
+
+# Search process arguments without parsing ps columns or matching this helper.
+psg() {
+    [ "$#" -eq 1 ] || {
+        printf 'Usage: psg PATTERN\n' >&2; return 2
+    }
+    dotfiles_require pgrep || return 1
+    command pgrep -af -- "$1"
+}
+
+# Print search-path entries without interpreting backslashes.
+path() { printf '%s\n' "${PATH-}" | tr ':' '\n'; }
+npath() { path; }
+libpath() { printf '%s\n' "${LD_LIBRARY_PATH-}" | tr ':' '\n'; }
+
+# Quote standard personal-directory names when navigating.
+mus() { cd -- "$HOME/Music"; }
+pics() { cd -- "$HOME/Pictures"; }
+docs() { cd -- "$HOME/Documents"; }
+dots() { cd -- "${DOTFILES_DIR:-$HOME/dotfiles}"; }

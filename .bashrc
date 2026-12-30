@@ -1,92 +1,81 @@
-#=============================================================================# 
-#  _   _ _____ ____                                                           # 
-# | \ | | ____/ ___|    Nick Southorn                                         # 
-# |  \| |  _| \___ \    https://gitlab.com/nicksouthorn                       # 
-# | |\  | |___ ___) |   n.southorn@gmail.com                                  # 
-# |_| \_|_____|____/                                                          # 
-#                                                                             # 
-#=============================================================================# 
-# Name            : .bashrc
-# Description     : bash profile initialisation file
-# Author          : Nick Southorn 
-# Date            : 30/07/19 
-# Usage           : 
-# Notes           : 
-#=============================================================================# 
-# TODO            : 
-#=============================================================================# 
-VERSION=1.2 
-#=============================================================================# 
-
-
-#==============================================================================
-# GLOBAL DEFINITIONS
-if [ -f /etc/bashrc ]; then
-        . /etc/bashrc
-fi
-# enable programmable completion features (you don't need to enable
-# this, if it's already enabled in /etc/bash.bashrc and /etc/profile
-# sources /etc/bash.bashrc).
-if [ -f /etc/bash_completion ]; then
-            . /etc/bash_completion
-fi
-
-#==============================================================================
-# CUSTOM DIR COLORS
-[ -e ~/.dircolors ] && eval $(dircolors -b ~/.dircolors) ||
-    eval $(dircolors -b)
-
-#==============================================================================
-# LOCAL BIN PATH
-export PATH=~/bin:$PATH
-
-#==============================================================================
-# HISTORY OPTIONS
-export HISTCONTROL=$HISTCONTROL${HISTCONTROL+.}ignoredups
-export HISTCONTROL=ignoreboth
-export HISTTIMEFORMAT="%D-%H:%M> "
-shopt -s histappend histreedit histverify
-
-
-#==============================================================================
-# ENABLE OPTIONS
-shopt -s cdspell
-shopt -s cdable_vars
-shopt -s checkhash
-shopt -s checkwinsize
-shopt -s sourcepath
-shopt -s no_empty_cmd_completion
-shopt -s cmdhist
-shopt -s extglob
-
-#==============================================================================
-# ALIASES
-# Reference seperate bash aliases file
-
-if [ -f ~/.bash_aliases ]; then
-        . ~/.bash_aliases
-fi
-
-#==============================================================================
-# PROMPTS
-# If not running interactively, don't do anything
-[ -z "$PS1" ] && return
-# Colored prompt in a more useful format
-force_color_prompt=yes
-red='\e[0;31m'
-RED='\e[1;31m'
-blue='\e[0;34m'
-BLUE='\e[1;34m'
-cyan='\e[0;36m'
-CYAN='\e[1;36m'
-YELLOW='\e[33;33m'
-NC='\e[0m'
+# shellcheck shell=bash
+# =============================================================================
+# File        : .bashrc
+# Author      : Nick Southorn
+# Created     : 2019-07-30
+# Version     : 2.0.0
+# Updated     : 2026-12-30
 #
-export PS1="$BLUE[$RED\u$BLUE@\h]: \w\n[\t]\n==>  \[$NC\]"
-export PS4='$LINENO+ '
+# Description : Quiet, dependency-aware interactive Bash configuration
+# Language    : Bash 4.2+
+# Platform    : Linux
+# Dependencies: Optional bash-completion and GNU dircolors
+# Usage       : Sourced by interactive Bash; noninteractive loads return early
+# Example     : bash
 #
-#==============================================================================
-# Added to ensure my ssh key is being used to connect to GitLab.
-#eval "$(ssh-agent -s)"
-#ssh-add ~/.ssh/ns.ppk
-source ~/bin/bash_functions
+# Changelog:
+#   2.0.0 | 2026-12-30 | Guard startup, deduplicate PATH and fix prompt wrapping
+#   1.2   | 2019-07-30 | Previous workstation configuration
+# =============================================================================
+
+case $- in *i*) ;; *) return ;; esac
+
+if [ -z "${_DOTFILES_SYSTEM_BASHRC-}" ] && [ -r /etc/bashrc ]; then
+    _DOTFILES_SYSTEM_BASHRC=1
+    # shellcheck source=/dev/null
+    . /etc/bashrc
+fi
+if [ -r "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/env.sh" ]; then
+    # shellcheck source=shell/env.sh
+    . "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/env.sh"
+fi
+
+HISTCONTROL=ignoreboth
+HISTSIZE=${HISTSIZE:-10000}
+HISTFILESIZE=${HISTFILESIZE:-20000}
+HISTTIMEFORMAT='%F %T '
+shopt -s histappend histreedit histverify checkwinsize checkhash cmdhist
+shopt -s cdspell extglob
+
+if command -v dircolors >/dev/null 2>&1 && [ "${TERM:-dumb}" != dumb ] &&
+    [ -z "${NO_COLOR+x}" ]; then
+    if [ -r "$HOME/.dircolors" ]; then
+        eval "$(dircolors -b "$HOME/.dircolors")"
+    else
+        eval "$(dircolors -b)"
+    fi
+fi
+if [ -r "$HOME/.bash_aliases" ]; then
+    . "$HOME/.bash_aliases"
+fi
+if [ -r "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/functions.sh" ]; then
+    # shellcheck source=shell/functions.sh
+    . "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/functions.sh"
+fi
+
+if ! declare -F _init_completion >/dev/null; then
+    for _dotfiles_completion in /usr/share/bash-completion/bash_completion /etc/bash_completion; do
+        if [ -r "$_dotfiles_completion" ]; then
+            # shellcheck source=/dev/null
+            . "$_dotfiles_completion"
+            break
+        fi
+    done
+    unset _dotfiles_completion
+fi
+if command -v git >/dev/null 2>&1 && ! complete -p git >/dev/null 2>&1 &&
+    [ -r "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/git-completion.bash" ]; then
+    # shellcheck source=/dev/null
+    . "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/git-completion.bash"
+fi
+
+if [ "${TERM:-dumb}" = dumb ] || [ -n "${NO_COLOR+x}" ]; then
+    PS1='[\u@\h \W]\$ '
+else
+    PS1='\[\e[1;34m\][\[\e[1;31m\]\u\[\e[1;34m\]@\h \w]\[\e[0m\]\$ '
+fi
+PS4='+ ${BASH_SOURCE}:${LINENO}: '
+if [ -r "$HOME/.bashrc.local" ]; then
+    # shellcheck source=/dev/null
+    . "$HOME/.bashrc.local"
+fi

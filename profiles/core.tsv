@@ -1,0 +1,14 @@
+# mode	source	destination
+link	.bash_profile	.bash_profile
+link	.bashrc	.bashrc
+link	.bash_aliases	.bash_aliases
+link	shell/env.sh	.config/dotfiles/env.sh
+link	bin/bash_functions	.config/dotfiles/functions.bash
+link	shell/functions.sh	.config/dotfiles/functions.sh
+link	lib/monitor.sh	.config/dotfiles/monitor.sh
+link	vendor/git-completion.bash	.config/dotfiles/git-completion.bash
+link	bin/bash_functions	bin/bash_functions
+exec	bin/diskSpace.sh	.local/bin/diskSpace
+exec	bin/systemStatus.sh	.local/bin/systemStatus
+exec	showServices.sh	.local/bin/showServices
+copy	bin/config	.config/dotfiles/monitor.conf

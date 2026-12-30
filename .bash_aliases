@@ -1,76 +1,57 @@
-#------------------------------------------------------------------------
-# Bash Aliases
-# Sources from .bashrc
-#------------------------------------------------------------------------
-# GENERAL ALIASES
-alias ls='ls --color=auto'
+# shellcheck shell=bash
+# =============================================================================
+# File        : .bash_aliases
+# Author      : Nick Southorn
+# Created     : 2019-07-30
+# Version     : 2.0.0
+# Updated     : 2026-12-30
+#
+# Description : Optional conveniences without replacing standard command semantics
+# Language    : POSIX shell; used by Bash 4.2+ and Zsh 5+
+# Platform    : Linux
+# Dependencies: Commands are detected before optional aliases are installed
+# Usage       : Source from an interactive shell
+# Example     : . "$HOME/.bash_aliases"
+#
+# Changelog:
+#   2.0.0 | 2026-12-30 | Keep cp/df/diff intact; respect Git upstream branches
+# =============================================================================
+
+if [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
+    if command ls --color=auto -d . >/dev/null 2>&1; then
+        alias ls='ls --color=auto'
+    fi
+    if printf '\n' | command grep --color=auto '' >/dev/null 2>&1; then
+        alias grep='grep --color=auto'
+    fi
+fi
 alias ll='ls -la'
-alias lsd='ls -la | grep ^d'
-alias la='ls -lA'                                       # show hidden files
-alias l='ls'                                            # basic list
-alias lx='ls -lXB'                                      # sort by extension
-alias lk='ls -lSr'                                      # sort by size, biggest last
-alias lc='ls -ltcr'                                     # sort by and show change time, most recent last
-alias lu='ls -ltur'                                     # sort by and show access time, most recent last
-alias lt='ls -lrta'                                     # sort by creation date, most recent first
-#alias vim='/usr/bin/nvim'
-alias vi=/usr/bin/vim
-
-alias grep='grep --color=auto'
-alias egrep='egrep --color=auto'
-alias fgrep='fgrep --color=auto'
-alias bc='bc -l'                                        # Starts cmd-line  calculator
-alias md5='openssl md5'                                 # Create MD5 hash
-alias sha1='openssl sha1'                               # Create SHA1 hash
-alias mkdir='mkdir -pv'
-alias diff='colordiff'  # Install colordiff
-alias df='pydf'
-alias path='echo -e ${PATH//:/\\n}'
-alias now='date +"%T"'
-alias ipt='sudo /sbin/iptables'
-alias iptlist='sudo /sbin/iptables -L -n -v --line-numbers'
-alias iptlistin='sudo /sbin/iptables -L INPUT -n -v --line-numbers'
-alias iptlistout='sudo /sbin/iptables -L OUTPUT -n -v --line-numbers'
-alias iptlistfw='sudo /sbin/iptables -L FORWARD -n -v --line-numbers'
-alias firewall=iptlist
-alias psmem='ps auxf | sort -nr -k 4 | head -10'
-alias pscpu='ps auzf | sort -nr -k 3 | head -10'
-alias wget='wget -c'
-alias iftop='sudo iftop'
-alias cp='rsync --progress -ravz'
-alias nocomment='grep -Ev '\''^(#|$)'\'''
-alias cmount='mount | column -t'
-alias psg='ps -Helf | greo -v $$ | grep -i -e WCHAN -e'
-alias tf="find . -print | sed -e 's;[^/]*/;|_____;g;s;_____|; |;g'"
-alias connections='sudo lsof -n -P -i +c 15'
-alias src='. ~/.bashrc'
-
+alias la='ls -lA'
+alias l='ls'
+alias lk='ls -lSr'
+alias lt='ls -ltr'
+alias now='date +%T'
 alias which='type -a'
 alias h='history'
 alias ..='cd ..'
-alias npath='echo -e ${PATH//:/\\n}'
-alias libpath='echo -e ${LD_LIBRARY_PATH//:/\\n}'
-alias du='du -kh'
-
-#------------------------------------------------------------------------
-# GIT ALIASES
-alias g='git'
-alias gr='git rm -rf'
-alias gs='git status'
-alias ga='g add'
-alias gc='git commit -m'
-alias gp='git push origin master'
-alias gl='git pull origin master'
-
-# For each dir listed on the left of :, create an alias you see on the 
-# right of :
-for DIR in "Music":mus "Pictures":pics "Documents":docs "dotfiles":dots;
-{
-	[ -d "$HOME/${DIR%:*}" ] && alias ${DIR/*:}="cd $HOME/${DIR%:*}"
-}
-
-# A cleaner lsblk
-if type -fP lsblk > /dev/null 2>&1; then
-	alias lsblkid='lsblk -o name,label,fstype,size,uuid,mountpoint --noheadings'
+alias src='. "$HOME/.bashrc"'
+alias egrep='grep -E'
+alias fgrep='grep -F'
+alias nocomment="grep -Ev '^[[:space:]]*(#|$)'"
+if command -v vim >/dev/null 2>&1; then alias vi='vim'; fi
+if command -v bc >/dev/null 2>&1; then alias bc='bc -l'; fi
+if command -v colordiff >/dev/null 2>&1; then alias cdiff='colordiff'; fi
+if command -v pydf >/dev/null 2>&1; then alias cdf='pydf'; fi
+if command -v rsync >/dev/null 2>&1; then alias cprogress='rsync -av --progress'; fi
+if command -v lsblk >/dev/null 2>&1; then
+    alias lsblkid='lsblk -o NAME,LABEL,FSTYPE,SIZE,UUID,MOUNTPOINT'
 fi
-
+if command -v git >/dev/null 2>&1; then
+    alias g='git'
+    alias gs='git status'
+    alias ga='git add'
+    alias gc='git commit -m'
+    alias gp='git push'
+    alias gl='git pull --ff-only'
+    alias git-remove-recursive='git rm -r --'
+fi

@@ -1,0 +1,15 @@
+// =============================================================================
+// fastfetch config | v1.0.0 | Nick Southorn | 2026-12-30
+// =============================================================================
+// Purpose      : Optional on-demand system overview without network lookups
+// Requires     : Fastfetch 2+; not automatically launched at shell startup
+// Usage        : fastfetch --config ~/.config/fastfetch/config.jsonc
+// Example      : fastfetch
+//
+// Changes:
+//   v1.0.0 - 2026-12-30 - Initial release
+// =============================================================================
+{
+    "modules": ["title", "separator", "os", "kernel", "uptime", "shell",
+        "terminal", "cpu", "memory", "disk", "break", "colors"]
+}

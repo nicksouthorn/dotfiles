@@ -1,0 +1,11 @@
+*.local
+*.local.*
+*.log
+*.swp
+*.swo
+*.save
+*~
+.viminfo
+.zcompdump*
+.DS_Store
+test-results/

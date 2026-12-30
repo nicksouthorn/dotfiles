@@ -1,4 +1,15 @@
-# NO LONGER USED
+# =============================================================================
+# muttrc.example | v1.0.0 | Nick Southorn | 2026-12-30
+# =============================================================================
+# Purpose      : Inactive Mutt configuration example with placeholder identities
+# Requires     : A compatible Mutt/NeoMutt build and a local credential manager
+# Usage        : Copy to a private local file and customise before using
+# Example      : mutt -F ~/.config/mutt/muttrc
+# Changes:
+#   1.0.0 - 2026-12-30 - Archive unused setup; remove password assignments
+# =============================================================================
+# Optional example only. Copy and customise locally; never commit credentials.
+# Credentials should be provided by your local credential manager.
 # Paths -----------------------------------------------------------------------------------------------------
 set certificate_file 	=~/.mutt/certificates		# Where to store certs
 set header_cache 	= ~/.mutt/cache/headers		# Where to store headers
@@ -11,9 +22,9 @@ set signature		= ~/.mutt/sig			# Email signature
 
 # Basic Options ---------------------------------------------------------------------------------------------
 set imap_user   	= "name@gmailpassword.com"
-set imap_pass   	= "password"
+# Supply imap_pass through a private local configuration or credential manager.
 set smtp_url 		= "smtp://name@smtp.gmail.com:587"
-set smtp_pass 		= "password"
+# Supply smtp_pass through a private local configuration or credential manager.
 set from 		= "name@gmail.com"
 set realname 		= "realname"
 set editor 		= "vim"

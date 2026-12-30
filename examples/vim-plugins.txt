@@ -1,0 +1,18 @@
+# Optional native Vim packages; the baseline works without any of them.
+# Install only the ones you use, under ~/.vim/pack/optional/start/NAME.
+# Pin an explicitly reviewed commit for reproducible installations.
+# No plugin manager or automatic update command is installed.
+vim-airline/vim-airline
+vim-airline/vim-airline-themes
+preservim/nerdtree
+tiagofumo/vim-nerdtree-syntax-highlight
+ryanoasis/vim-devicons
+vim-python/python-syntax
+vimwiki/vimwiki
+ap/vim-css-color
+tpope/vim-surround
+vim-scripts/indentpython.vim
+nvie/vim-flake8
+dense-analysis/ale
+Yggdroot/indentLine
+# Legacy plugin manager was gmarik/Vundle.vim; it is no longer required.

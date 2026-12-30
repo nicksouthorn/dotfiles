@@ -1,0 +1,2 @@
+# This is an example, never an automatically active mail account configuration.
+copy	examples/muttrc	.config/mutt/muttrc.example

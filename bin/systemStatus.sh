@@ -1,69 +1,75 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# =============================================================================
+# File        : systemStatus.sh
+# Author      : Nick Southorn
+# Created     : 2026-12-30
+# Version     : 2.0.0
+# Updated     : 2026-12-30
+#
+# Description : Show configured service states, including distro-name variants
+# Language    : Bash 4.2+
+# Platform    : Linux with running systemd
+# Dependencies: systemctl, GNU coreutils and ../lib/monitor.sh
+# Usage       : systemStatus
+# Example     : systemStatus
+#
+# Changelog:
+#   2.0.0 | 2026-12-30 | Consolidate service reports; distinguish missing services
+# =============================================================================
+set -uo pipefail
+DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")") || exit 1
+if [ -r "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/monitor.sh" ]; then
+    # shellcheck source=lib/monitor.sh
+    . "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/monitor.sh"
+else
+    # shellcheck source=lib/monitor.sh
+    . "$DIR/../lib/monitor.sh"
+fi
 
-# Declare array of services and pretty human readable names
-declare -a services=(
-"smbd"
-"docker"
-"ntpd"
-"wpa_supplicant"
-"sshguard"
-"rsync"
-"ufw"
-"postgresql"
-"redis-server"
-)
-declare -a serviceName=(
-"Samba"
-"Docker"
-"NTP"
-"WPA Supplicant"
-"SSH Guard"
-"RSync"
-"UFW"
-"PostgreSQL"
-"Redis"
-)
-declare -a serviceStatus=()
-
-# Get status of all my services
-for service in "${services[@]}"
-do
-    serviceStatus+=($(systemctl is-active "$service.service"))
-done
-
-# Maximum column width
-#width=$((49-2))
-width=$((64-2))
-
-# Current line and line length
-line="  "
-lineLen=0
-
-echo ""
-echo "Services running:"
-
-for i in ${!serviceStatus[@]}
-do
-    # Next line and next line length
-    next=" ${serviceName[$i]}: \e[5m${serviceStatus[$i]}"
-    nextLen=$((1+${#next}))
-
-    # If the current line will exceed the max column with then echo the current line and start a new line
-    if [[ $((lineLen+nextLen)) -gt width ]]; then
-	echo -e "$line"
-	lineLen=0
-	line="  "
+# Resolve service aliases by LoadState; report query failures, not false states.
+main() {
+    [ "$#" -eq 0 ] || {
+        printf 'Usage: systemStatus\n' >&2; return 2
+    }
+    monitor_config || {
+        printf 'dotfiles: invalid monitor configuration\n' >&2; return 2
+    }
+    monitor_colors
+    if ! command -v systemctl >/dev/null 2>&1 ||
+        ! systemctl show-environment >/dev/null 2>&1; then
+        printf 'dotfiles: service reporting requires a running systemd manager\n' >&2
+        return 1
     fi
-
-    lineLen=$((lineLen+nextLen))
-
-    # Color the next line green if it's active, else red
-    if [[ "${serviceStatus[$i]}" == "active" ]]; then
-	line+="\e[32m\e[0m${serviceName[$i]}: \e[32m● ${serviceStatus[$i]}\e[0m "
-    else
-	line+="${serviceName[$i]}: \e[31m▲ ${serviceStatus[$i]}\e[0m "
-    fi
-done
-
-# echo what is left
-echo -e "$line"
+    local entry label names name info key value load active display color failed=0
+    local -a candidates
+    for entry in "${SERVICES[@]}"; do
+        label=${entry%%|*}
+        names=${entry#*|}
+        IFS=',' read -r -a candidates <<<"$names"
+        display=missing
+        for name in "${candidates[@]}"; do
+            info=$(systemctl show -p LoadState -p ActiveState -- "$name.service") ||
+                {
+                    display=query-failed
+                    failed=1; break
+                }
+            load=''
+            active=''
+            while IFS='=' read -r key value; do
+                case $key in LoadState) load=$value ;; ActiveState) active=$value ;; esac
+            done <<<"$info"
+            [ "$load" != not-found ] || continue
+            [ -n "$load" ] && [ -n "$active" ] || {
+                display=query-failed
+                failed=1; break
+            }
+            display=$active
+            break
+        done
+        color=$RED
+        [ "$display" != active ] || color=$GREEN
+        printf '%-14s %s%s%s\n' "$label" "$color" "$display" "$RESET"
+    done
+    return "$failed"
+}
+main "$@"

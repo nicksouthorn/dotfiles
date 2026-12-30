@@ -1,8 +1,28 @@
-#!/bin/bash
-#~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~#
-# Config file for user binaries                     #
-#~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~#
-# Diskspace
-maxDiskUsage=80
-barWidth=50
-mountPoints="/ /home"
+# =============================================================================
+# File        : monitor.conf (installed from bin/config)
+# Author      : Nick Southorn
+# Created     : 2026-12-30
+# Version     : 1.0.0
+# Updated     : 2026-12-30
+#
+# Description : Seed settings for disk and service reports; plain data, not code
+# Language    : key=value data
+# Platform    : Linux
+# Dependencies: diskSpace or systemStatus from this repository
+# Usage       : Edit ~/.config/dotfiles/monitor.conf after installation
+# Example     : mountpoint=/home
+#
+# Changelog:
+#   1.0.0 | 2026-12-30 | Use consistent validated keys and configurable services
+# =============================================================================
+max_disk_usage=80
+bar_width=50
+mountpoint=/
+#mountpoint=/home
+service=SSH|ssh,sshd
+service=RSync|rsync,rsyncd
+service=Docker|docker
+service=NTP|chronyd,chrony,ntpd,ntp
+service=Firewall|firewalld,ufw
+service=PostgreSQL|postgresql
+service=Redis|redis-server,redis

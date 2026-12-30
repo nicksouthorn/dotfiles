@@ -1,0 +1,2 @@
+# A usable editor never depends on plugins or a network connection.
+link	.vimrc	.vimrc

@@ -1,0 +1,572 @@
+#!/usr/bin/env bash
+# =============================================================================
+# SCRIPT INFORMATION
+# =============================================================================
+# File Name    : run.sh
+# Description  : Run isolated dotfiles regression tests with a private audit log
+#
+# Author       : Nick Southorn
+# Created      : 2026-12-30
+# Version      : 1.0.0
+# Last Updated : 2026-12-30
+#
+# =============================================================================
+# ENVIRONMENT & DEPENDENCIES
+# =============================================================================
+# Language     : Bash
+# Runtime      : Bash 4.2+
+# Platform     : Linux
+# Dependencies : Installer dependencies; optional Vim and Zsh tests run if present
+# Permissions  : Unprivileged user; tests never touch the user's real dotfiles
+#
+# =============================================================================
+# DESCRIPTION
+# =============================================================================
+# Run each case in a fresh temporary HOME. Record names, UTC timestamps, results
+# and captured output in a mode-600 log. Dependency mocks prevent package updates,
+# external network requests and desktop launches. Temporary fixtures are removed
+# at exit. See README.md for distro and optional application coverage.
+#
+# =============================================================================
+# USAGE
+# =============================================================================
+# Syntax:
+#   bash tests/run.sh [--log FILE]
+# Arguments:
+#   --log FILE    New log file; default: XDG_STATE_HOME/dotfiles/tests/RUN.log
+#   --help        Show help
+# Examples:
+#   bash tests/run.sh
+#   bash tests/run.sh --log /tmp/dotfiles-tests.log
+# Input        : Repository source and test fixtures
+# Output       : Test summary and a private persistent log
+# Exit Status  : 0 all cases pass, 1 failures, 2 invalid usage
+#
+# =============================================================================
+# CHANGE HISTORY
+# =============================================================================
+# Version  Date        Author          Description
+# -------  ----------  --------------  ---------------------------------------
+# 1.0.0    2026-12-30  Nick Southorn   Initial release
+#
+# =============================================================================
+set -uo pipefail
+REPO=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || exit 1
+ZSH_BIN=$(command -v zsh) || ZSH_BIN=''
+LOG=${XDG_STATE_HOME:-"$HOME/.local/state"}/dotfiles/tests/$(date -u +%Y%m%dT%H%M%S)-$$.log
+case ${1-} in
+    --help)
+        printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n'; exit 0
+        ;;
+    --log)
+        [ "$#" -eq 2 ] || {
+            printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n' >&2; exit 2
+        }
+        LOG=$2
+        ;;
+    '') ;;
+    *)
+        printf 'Usage: bash tests/run.sh [--log NEW_FILE]\n' >&2; exit 2
+        ;;
+esac
+[ "$EUID" -ne 0 ] || {
+    printf 'Run regression tests as a non-root user.\n' >&2; exit 1
+}
+umask 077
+mkdir -p -- "$(dirname -- "$LOG")" || exit 1
+(
+    set -C
+    : >"$LOG"
+) || {
+    printf 'Cannot create new test log: %s\n' "$LOG" >&2; exit 1
+}
+WORK=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$WORK"' EXIT
+PASSED=0
+FAILED=0
+SKIPPED=0
+
+# Fail explicitly, rather than relying on commands that merely print diagnostics.
+assert() { "$@" || {
+    printf 'ASSERTION FAILED: %s\n' "$*" >&2; return 1
+}; }
+reject() { if "$@"; then
+    printf 'UNEXPECTED SUCCESS: %s\n' "$*" >&2; return 1
+fi; }
+contains() { grep -qF -- "$2" "$1"; }
+
+# Run a case outside an if-condition so errexit applies within the test subshell.
+test_case() {
+    local name=$1 rc
+    shift
+    printf '%s BEGIN %s\n' "$(date -u +%FT%TZ)" "$name" >>"$LOG" || exit 1
+    (
+        set -e
+        CASE_DIR=$(mktemp -d "$WORK/case.XXXXXX")
+        export HOME=$CASE_DIR/home
+        mkdir -p "$HOME" "$CASE_DIR/stub"
+        unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
+        export PATH=/usr/local/bin:/usr/bin:/bin
+        export NO_COLOR=1 TERM=dumb
+        unset DISPLAY WAYLAND_DISPLAY
+        "$@"
+    ) >"$WORK/output" 2>&1
+    rc=$?
+    cat "$WORK/output" >>"$LOG" || exit 1
+    printf '%s END status=%s %s\n' "$(date -u +%FT%TZ)" "$rc" "$name" >>"$LOG" || exit 1
+    if [ "$rc" -eq 0 ]; then
+        PASSED=$((PASSED + 1))
+        printf 'PASS %s\n' "$name"
+    else
+        FAILED=$((FAILED + 1))
+        printf 'FAIL %s (see log)\n' "$name"
+        cat "$WORK/output"
+    fi
+}
+
+# Add an executable fixture tool; bodies are test-owned, not user input.
+stub() {
+    printf '#!/usr/bin/env bash\n%s\n' "$2" >"$CASE_DIR/stub/$1"
+    chmod +x "$CASE_DIR/stub/$1"
+    export PATH=$CASE_DIR/stub:/usr/bin:/bin
+}
+
+install_core() { bash "$REPO/install.sh" --target "$HOME" "$@"; }
+run_id() { find "$HOME/.local/state/dotfiles/runs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1; }
+
+dry_run() {
+    install_core --dry-run >"$CASE_DIR/out"
+    assert contains "$CASE_DIR/out" PLAN
+    assert test -z "$(find "$HOME" -mindepth 1 -print -quit)"
+}
+clean_install() {
+    install_core
+    assert test -L "$HOME/.bashrc"
+    assert test -f "$HOME/.config/dotfiles/functions.sh"
+    assert test -x "$HOME/.local/bin/diskSpace"
+    "$HOME/.local/bin/diskSpace" "$HOME"
+    assert test -f "$HOME/.local/state/dotfiles/install.log"
+    assert test "$(stat -c %a "$HOME/.local/state/dotfiles/install.log")" = 600
+    assert test "$(stat -c %a "$HOME/.local/state/dotfiles")" = 700
+}
+idempotent_install() {
+    install_core
+    local before after
+    before=$(find "$HOME/.local/state/dotfiles/runs" -mindepth 1 -maxdepth 1 -type d | wc -l)
+    install_core >"$CASE_DIR/out"
+    after=$(find "$HOME/.local/state/dotfiles/runs" -mindepth 1 -maxdepth 1 -type d | wc -l)
+    assert test "$before" = "$after"
+    assert contains "$CASE_DIR/out" UNCHANGED
+}
+conflicts_backup_restore() {
+    printf 'original bashrc\n' >"$HOME/.bashrc"
+    reject install_core
+    assert contains "$HOME/.bashrc" 'original bashrc'
+    install_core --replace
+    local id
+    id=$(run_id)
+    assert test -L "$HOME/.bashrc"
+    bash "$REPO/install.sh" restore "$id" --target "$HOME"
+    assert test ! -L "$HOME/.bashrc"
+    assert contains "$HOME/.bashrc" 'original bashrc'
+}
+uninstall_clean() {
+    install_core
+    bash "$REPO/install.sh" uninstall --target "$HOME"
+    assert test ! -e "$HOME/.bashrc"
+    assert test ! -L "$HOME/.bashrc"
+    bash "$REPO/install.sh" uninstall --target "$HOME"
+}
+preserve_local_edits() {
+    install_core
+    rm "$HOME/.bashrc"
+    printf 'new local work\n' >"$HOME/.bashrc"
+    reject bash "$REPO/install.sh" uninstall --target "$HOME"
+    assert contains "$HOME/.bashrc" 'new local work'
+}
+directory_backup() {
+    mkdir "$HOME/.bashrc"
+    printf 'important\n' >"$HOME/.bashrc/keep"
+    install_core --replace
+    bash "$REPO/install.sh" uninstall --target "$HOME"
+    assert contains "$HOME/.bashrc/keep" important
+}
+broken_symlink() {
+    ln -s "$CASE_DIR/nonexistent" "$HOME/.bashrc"
+    install_core --replace
+    bash "$REPO/install.sh" uninstall --target "$HOME"
+    assert test "$(readlink "$HOME/.bashrc")" = "$CASE_DIR/nonexistent"
+}
+reject_parent_symlink() {
+    mkdir "$CASE_DIR/outside"
+    ln -s "$CASE_DIR/outside" "$HOME/.config"
+    reject install_core
+    assert test -z "$(find "$CASE_DIR/outside" -mindepth 1 -print -quit)"
+}
+explicit_target() {
+    local other=$CASE_DIR/other
+    mkdir "$other"
+    bash "$REPO/install.sh" --target "$other"
+    assert test -L "$other/.bashrc"
+    assert test ! -e "$HOME/.bashrc"
+}
+source_with_spaces() {
+    local clone=$CASE_DIR/repo\ with\ spaces
+    mkdir "$clone"
+    cp -R "$REPO/." "$clone"
+    # Do not rely on the caller's current working directory.
+    (
+        cd /
+        bash "$clone/install.sh" --target "$HOME"
+    )
+    assert test "$(readlink "$HOME/.bashrc")" = "$clone/.bashrc"
+}
+target_with_spaces() {
+    mkdir "$CASE_DIR/home with spaces"
+    bash "$REPO/install.sh" --target "$CASE_DIR/home with spaces"
+    bash "$REPO/install.sh" uninstall --target "$CASE_DIR/home with spaces"
+    assert test ! -L "$CASE_DIR/home with spaces/.bashrc"
+}
+seed_preservation() {
+    install_core --profile desktop
+    local seed=$HOME/.config/htop/htoprc
+    assert test ! -L "$seed"
+    printf '\n# custom layout\n' >>"$seed"
+    install_core --profile desktop
+    assert contains "$seed" '# custom layout'
+    reject bash "$REPO/install.sh" uninstall --target "$HOME"
+    assert contains "$seed" '# custom layout'
+}
+all_profiles() {
+    install_core --profile core,development,desktop,zsh,mail
+    assert test -L "$HOME/.vimrc"
+    assert test -L "$HOME/.zshrc"
+    assert test -f "$HOME/.config/mutt/muttrc.example"
+    assert test ! -e "$HOME/.muttrc"
+    assert test ! -e "$HOME/.viminfo"
+    assert test ! -e "$HOME/.config/htop/htoprc.save"
+}
+argument_validation() {
+    reject install_core --profile unknown
+    reject install_core --profile core,
+    reject install_core --profile core,,desktop
+    reject install_core --target "$CASE_DIR/missing"
+    reject bash "$REPO/install.sh" restore ../../etc
+    reject install_core --target
+    reject bash "$REPO/install.sh" surprise
+}
+no_network() {
+    stub curl 'echo "UNEXPECTED network" >&2; exit 99'
+    stub wget 'echo "UNEXPECTED network" >&2; exit 99'
+    install_core --profile development
+}
+log_failure() {
+    mkdir -p "$HOME/.local/state/dotfiles"
+    chmod 700 "$HOME/.local/state/dotfiles"
+    ln -s "$CASE_DIR/victim" "$HOME/.local/state/dotfiles/install.log"
+    reject install_core
+    assert test ! -e "$CASE_DIR/victim"
+    assert test ! -e "$HOME/.bashrc"
+}
+noninteractive_startup() {
+    local before=$PATH
+    . "$REPO/.bashrc"
+    assert test "$PATH" = "$before"
+    assert test -z "$(alias)"
+}
+interactive_startup() {
+    install_core
+    bash --noprofile --rcfile "$HOME/.bashrc" -ic \
+        '[[ $PS1 != *$'"'"'\e'"'"'* ]]; ! alias cp; type extract; source "$HOME/.bashrc"; printf "PATH=%s\n" "$PATH"' \
+        >"$CASE_DIR/out" 2>"$CASE_DIR/err"
+    reject contains "$CASE_DIR/err" 'No such file'
+    assert contains "$CASE_DIR/out" 'extract is a function'
+}
+preserve_profile() {
+    printf 'export NATIVE_PROFILE=kept\n' >"$HOME/.profile"
+    install_core
+    bash --noprofile --norc -c '. "$HOME/.bash_profile"; test "$NATIVE_PROFILE" = kept'
+}
+path_idempotence() {
+    mkdir -p "$HOME/.local/bin" "$HOME/bin"
+    . "$REPO/shell/env.sh"
+    local before=$PATH
+    . "$REPO/shell/env.sh"
+    assert test "$PATH" = "$before"
+    assert test "${PATH%%:*}" = "$HOME/.local/bin"
+}
+optional_aliases() {
+    . "$REPO/.bash_aliases"
+    reject alias cp
+    reject alias df
+    reject alias diff
+    if command -v git >/dev/null; then
+        assert test "$(alias gp)" = "alias gp='git push'"
+    fi
+}
+function_validation() {
+    . "$REPO/shell/functions.sh"
+    reject genRandomText -1
+    reject genRandomText '1;touch bad'
+    reject genPasswd 0
+    reject wpoxiy 0 2
+    reject wpoxiy bad 2
+    assert test "$(wpoxiy 30 10)" = '33.33%'
+    assert test "$(genRandomText 8 | tr -d '\n' | wc -c)" -eq 8
+    assert test "$(genRandomText 000018 | tr -d '\n' | wc -c)" -eq 18
+}
+backup_spaces() {
+    . "$REPO/shell/functions.sh"
+    local file=$CASE_DIR/a\ file before after
+    printf 'content\n' >"$file"
+    before=$(lbkp "$file")
+    after=$(lbkp "$file")
+    assert test "$before" != "$after"
+    assert cmp "$file" "$before"
+    assert cmp "$file" "$after"
+    (
+        cd "$CASE_DIR"
+        printf 'leading\n' >./-notes
+        lbkp -notes
+    )
+}
+comparison_files() {
+    . "$REPO/shell/functions.sh"
+    printf 'b\na\n' >"$CASE_DIR/file a"
+    printf 'c\na\n' >"$CASE_DIR/file b"
+    commShowSimilar "$CASE_DIR/file a" "$CASE_DIR/file b" "$CASE_DIR/shared" >"$CASE_DIR/out"
+    assert test "$(cat "$CASE_DIR/shared")" = a
+    reject commShowSimilar "$CASE_DIR/file a" "$CASE_DIR/file b" "$CASE_DIR/shared"
+}
+headless_helpers() {
+    . "$REPO/shell/functions.sh"
+    assert test "$(ddg 'a & b')" = 'https://duckduckgo.com/?q=a%20%26%20b'
+    reject monitorSize
+    assert test "$(COLUMNS=12 printHr)" = '============'
+    assert test "$(COLUMNS=000018 printHr | wc -L)" -eq 18
+}
+explicit_network_query() {
+    . "$REPO/shell/functions.sh"
+    stub ip 'printf "lo UNKNOWN 127.0.0.1/8\\n"'
+    # shellcheck disable=SC2016 # Expanded when the fixture command runs.
+    stub curl 'printf "queried\\n" >>"$HOME/public-query"; printf "203.0.113.1"'
+    showIPS >"$CASE_DIR/local"
+    assert test ! -e "$HOME/public-query"
+    showIPS --public >"$CASE_DIR/public"
+    assert contains "$CASE_DIR/public" 'Public IP: 203.0.113.1'
+    assert test -f "$HOME/public-query"
+    reject showIPS --public unexpected
+}
+extract_spaces() {
+    . "$REPO/shell/functions.sh"
+    mkdir "$CASE_DIR/input" "$CASE_DIR/output"
+    printf 'hello\n' >"$CASE_DIR/input/file with spaces"
+    tar -cf "$CASE_DIR/archive with spaces.tar" -C "$CASE_DIR/input" .
+    extract -C "$CASE_DIR/output" "$CASE_DIR/archive with spaces.tar"
+    assert contains "$CASE_DIR/output/archive with spaces.tar.extracted/file with spaces" hello
+    reject extract -C "$CASE_DIR/output" "$CASE_DIR/archive with spaces.tar"
+    assert test -f "$CASE_DIR/archive with spaces.tar"
+}
+disk_report() {
+    bash "$REPO/bin/diskSpace.sh" "$HOME" >"$CASE_DIR/out"
+    assert contains "$CASE_DIR/out" '% used'
+    reject contains "$CASE_DIR/out" $'\e'
+    printf 'bar_width=invalid\n' >"$CASE_DIR/invalid"
+    reject env DOTFILES_MONITOR_CONFIG="$CASE_DIR/invalid" bash "$REPO/bin/diskSpace.sh"
+}
+service_report() {
+    stub systemctl 'case "$*" in
+        show-environment) exit 0 ;;
+        *ssh.service) printf "LoadState=not-found\\nActiveState=inactive\\n" ;;
+        *sshd.service) printf "LoadState=loaded\\nActiveState=active\\n" ;;
+        *redis.service) printf "LoadState=loaded\\nActiveState=failed\\n" ;;
+        *) printf "LoadState=not-found\\nActiveState=inactive\\n" ;;
+    esac'
+    bash "$REPO/bin/systemStatus.sh" >"$CASE_DIR/out"
+    assert grep -qE '^SSH +active$' "$CASE_DIR/out"
+    assert grep -qE '^Redis +failed$' "$CASE_DIR/out"
+    assert grep -qE '^Docker +missing$' "$CASE_DIR/out"
+    bash "$REPO/showServices.sh" >"$CASE_DIR/compat"
+    assert cmp "$CASE_DIR/out" "$CASE_DIR/compat"
+}
+xdg_directories() {
+    export XDG_CONFIG_HOME=$HOME/settings
+    export XDG_STATE_HOME=$HOME/state
+    install_core
+    assert test -L "$HOME/settings/dotfiles/env.sh"
+    assert test -f "$HOME/state/dotfiles/install.log"
+    bash --noprofile --norc -c '. "$HOME/.bash_profile"; test "$XDG_CONFIG_HOME" = "$HOME/settings"'
+    "$HOME/.local/bin/diskSpace" "$HOME"
+    bash "$REPO/install.sh" uninstall --target "$HOME"
+    assert test ! -L "$HOME/.bashrc"
+    export XDG_CONFIG_HOME=$CASE_DIR/outside
+    reject install_core
+}
+cached_updates() {
+    . "$REPO/shell/functions.sh"
+    stub apt-get '[[ "$*" == "-s -o Debug::NoLocking=1 upgrade" ]] || exit 99
+        printf "Inst package-a [1] (2 repo)\\nInst package-b [1] (2 repo)\\n"'
+    stub dnf '[[ "$*" == "--cacheonly -q check-update" ]] || exit 99
+        printf "package-a.x86_64 2 repo\\npackage-b.noarch 2 repo\\n"; exit 100'
+    stub zypper '[[ "$*" == "--xmlout --non-interactive --no-refresh list-updates" ]] || exit 99
+        printf "<update name=\"package-a\" edition=\"2\"/>\\n<update name=\"package-b\"/>\\n"'
+    stub pacman '[[ "$*" == "-Qu" ]] || exit 99
+        printf "package-a 1 -> 2\\npackage-b 1 -> 2\\n"'
+    local manager
+    for manager in apt dnf zypper pacman; do
+        printf 'Checking cached query: %s\n' "$manager"
+        assert test "$(DOTFILES_PACKAGE_MANAGER=$manager showNUp)" = 2
+        assert test "$(DOTFILES_PACKAGE_MANAGER=$manager showUp | wc -l)" -eq 2
+    done
+    stub pacman 'echo "database unreadable" >&2; exit 1'
+    reject env DOTFILES_PACKAGE_MANAGER=pacman bash -c '. "$1"; showNUp' _ "$REPO/shell/functions.sh"
+    stub pacman 'exit 1'
+    assert test "$(DOTFILES_PACKAGE_MANAGER=pacman showNUp)" = 0
+}
+interrupted_journal() {
+    install_core
+    local id dir
+    id=$(run_id)
+    dir=$HOME/.local/state/dotfiles/runs/$id
+    # Simulate interruption after backup but before the new object is installed.
+    mkdir "$HOME/.unrelated"
+    printf 'original\n' >"$dir/backup/interrupted"
+    mkdir -p "$dir/new"
+    ln -s "$REPO/.bashrc" "$dir/new/999"
+    mv "$dir/backup/interrupted" "$dir/backup/999"
+    printf '999\tinterrupted-file\t1\tlink:%s/.bashrc\n' "$REPO" >>"$dir/manifest.tsv"
+    bash "$REPO/install.sh" restore "$id" --target "$HOME"
+    assert contains "$HOME/interrupted-file" original
+    assert test -d "$HOME/.unrelated"
+}
+changed_copy_restore() {
+    install_core
+    printf '# local change\n' >>"$HOME/.config/dotfiles/monitor.conf"
+    reject bash "$REPO/install.sh" uninstall --target "$HOME"
+    assert contains "$HOME/.config/dotfiles/monitor.conf" '# local change'
+}
+restore_special_object() {
+    install_core
+    rm "$HOME/.bashrc"
+    mkfifo "$HOME/.bashrc"
+    reject bash "$REPO/install.sh" uninstall --target "$HOME"
+    assert test -p "$HOME/.bashrc"
+}
+interrupted_restore() {
+    mkdir "$HOME/.bashrc"
+    printf 'original\n' >"$HOME/.bashrc/settings"
+    install_core --replace
+    local id dir index
+    id=$(run_id)
+    dir=$HOME/.local/state/dotfiles/runs/$id
+    index=$(awk -F '\t' '$2 == ".bashrc" { print $1 }' "$dir/manifest.tsv")
+    touch "$dir/restoring-$index"
+    rm "$HOME/.bashrc"
+    mv "$dir/backup/$index" "$HOME/.bashrc"
+    printf 'edited after restore\n' >>"$HOME/.bashrc/settings"
+    bash "$REPO/install.sh" restore "$id" --target "$HOME"
+    assert contains "$HOME/.bashrc/settings" 'edited after restore'
+    assert test -f "$dir/restored"
+}
+minimal_startup() {
+    install_core
+    bash --noprofile --norc -ic '
+        command() {
+            case "$*" in
+                "-v dircolors"|"-v git"|"-v vim"|"-v vi"|"-v colordiff"|"-v pydf"|"-v rsync"|"-v bc"|"-v lsblk") return 1 ;;
+                *) builtin command "$@" ;;
+            esac
+        }
+        source "$HOME/.bashrc"
+        type extract
+        ! alias cp
+    ' >"$CASE_DIR/out" 2>"$CASE_DIR/err"
+    reject contains "$CASE_DIR/err" 'command not found'
+}
+missing_service_manager() {
+    stub systemctl 'exit 1'
+    reject bash "$REPO/bin/systemStatus.sh"
+}
+vim_baseline() {
+    install_core --profile development
+    (
+        cd "$HOME"
+        vim -Nu "$HOME/.vimrc" -i NONE -n -es -c 'source ~/.vimrc' -c 'qa!'
+    )
+}
+zsh_baseline() {
+    install_core --profile zsh
+    # Expansions belong to the child Zsh, not the Bash test runner.
+    # shellcheck disable=SC2016
+    "$ZSH_BIN" -f -ic '
+        setopt ERR_EXIT
+        source "$HOME/.zshrc"
+        export XDG_CACHE_HOME="$HOME/custom-cache"
+        source "$HOME/.zshrc"
+        [[ -d "$XDG_CACHE_HOME/dotfiles" ]]
+        [[ $(stat -c %a "$XDG_CACHE_HOME/dotfiles") = 700 ]]
+        whence extract
+        ddg "a & b"
+        [[ $(genRandomText 000005) = [A-Z][A-Z][A-Z][A-Z][A-Z] ]]
+        [[ $(wpoxiy 8 2) = 25.00% ]]
+        [[ $(showGroups | wc -l) -ge 1 ]]
+        [[ $(printHr | wc -L) -gt 0 ]]
+        [[ $(DOTFILES_PACKAGE_MANAGER=unsupported showNUp 2>/dev/null) = "" ]]
+    ' >"$CASE_DIR/out"
+    assert contains "$CASE_DIR/out" extract
+    assert contains "$CASE_DIR/out" 'a%20%26%20b'
+}
+
+test_case 'dry run writes nothing' dry_run
+test_case 'clean installation and private logging' clean_install
+test_case 'second installation is idempotent' idempotent_install
+test_case 'conflicts are skipped, backed up and restored explicitly' conflicts_backup_restore
+test_case 'uninstall removes only managed objects' uninstall_clean
+test_case 'restore refuses changed user files' preserve_local_edits
+test_case 'directory conflicts are backed up without data loss' directory_backup
+test_case 'broken original symlinks are preserved' broken_symlink
+test_case 'symlinked destination parents cannot escape target' reject_parent_symlink
+test_case 'explicit target is honoured' explicit_target
+test_case 'custom XDG paths stay inside the selected home' xdg_directories
+test_case 'source checkout with spaces and arbitrary cwd' source_with_spaces
+test_case 'target home with spaces' target_with_spaces
+test_case 'mutable application settings are preserved' seed_preservation
+test_case 'all profiles and inactive mail example' all_profiles
+test_case 'invalid arguments are rejected' argument_validation
+test_case 'installation never needs network access' no_network
+test_case 'unsafe logging prevents installation' log_failure
+test_case 'an interrupted installation journal can be restored' interrupted_journal
+test_case 'changed copied settings are not deleted by restore' changed_copy_restore
+test_case 'restore refuses unexpected special objects' restore_special_object
+test_case 'an interrupted restore preserves recovered originals' interrupted_restore
+test_case 'noninteractive Bash startup has no effects' noninteractive_startup
+test_case 'interactive Bash starts and reloads without optional dependencies' interactive_startup
+test_case 'startup tolerates missing optional tools' minimal_startup
+test_case 'native .profile remains active' preserve_profile
+test_case 'PATH ordering and idempotence' path_idempotence
+test_case 'standard commands keep their semantics' optional_aliases
+test_case 'function argument and numeric validation' function_validation
+test_case 'unique backups support spaces and leading hyphens' backup_spaces
+test_case 'file comparisons keep data separate from errors' comparison_files
+test_case 'headless helpers and URL encoding' headless_helpers
+test_case 'public IP queries require explicit consent' explicit_network_query
+test_case 'archives with spaces extract without overwriting' extract_spaces
+test_case 'disk reporting and configuration validation' disk_report
+test_case 'service aliases and missing/failed states' service_report
+test_case 'unavailable service manager is explicit' missing_service_manager
+test_case 'cached package queries preserve errors and avoid refreshes' cached_updates
+if command -v vim >/dev/null 2>&1; then
+    test_case 'Vim works without plugins and reloads' vim_baseline
+else
+    SKIPPED=$((SKIPPED + 1))
+    printf 'SKIP Vim not installed\n' | tee -a "$LOG"
+fi
+if [ -n "$ZSH_BIN" ]; then
+    test_case 'Zsh startup and shared helpers' zsh_baseline
+else
+    SKIPPED=$((SKIPPED + 1))
+    printf 'SKIP Zsh not installed\n' | tee -a "$LOG"
+fi
+printf '%s SUMMARY passed=%s failed=%s skipped=%s\n' "$(date -u +%FT%TZ)" "$PASSED" "$FAILED" "$SKIPPED" >>"$LOG"
+printf '\nPassed: %s; failed: %s; skipped: %s\nLog: %s\n' "$PASSED" "$FAILED" "$SKIPPED" "$LOG"
+[ "$FAILED" -eq 0 ]
