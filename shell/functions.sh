@@ -7,8 +7,8 @@
 #
 # Author       : Nick Southorn
 # Created      : 2026-12-30
-# Version      : 2.3.0
-# Last Updated : 2026-12-30
+# Version      : 2.4.0
+# Last Updated : 2026-12-31
 #
 # =============================================================================
 # ENVIRONMENT & DEPENDENCIES
@@ -51,12 +51,99 @@
 # =============================================================================
 # Version  Date        Author          Description
 # -------  ----------  --------------  ---------------------------------------
+# 2.4.0    2026-12-31  Nick Southorn   Add shared, sanitised shell prompt details
 # 2.3.0    2026-12-30  Nick Southorn   Add logged builds, resource estimates and container reports
 # 2.2.0    2026-12-30  Nick Southorn   Add application, compiler and container diagnostics
 # 2.1.0    2026-12-30  Nick Southorn   Add terminal, port and file-search helpers
 # 2.0.0    2026-12-30  Nick Southorn   Validate and share legacy helper functions
 #
 # =============================================================================
+
+# Render bounded prompt data without interpreting repository or environment text.
+dotfiles_prompt_info() {
+    local LC_ALL=C exit_code=$1 user host prompt_path suffix='' git_check git_output line branch='' oid='' ahead='' behind=''
+    local modified=0 untracked=0 budget identity_budget host_budget user_budget cols=${COLUMNS:-80} venv=''
+    user=${USER:-unknown}
+    host=${HOSTNAME:-${HOST:-unknown}}
+    host=${host%%.*}
+    user=${user//[![:print:]]/?}
+    host=${host//[![:print:]]/?}
+    user=${user:0:24}
+    host=${host:0:24}
+    prompt_path=${PWD:-?}
+    if [ -n "${HOME-}" ]; then
+        # Display a literal tilde in place of HOME.
+        # shellcheck disable=SC2088
+        case $prompt_path in
+            "$HOME") prompt_path='~' ;;
+            "$HOME"/*) prompt_path="~/${prompt_path#"$HOME"/}" ;;
+        esac
+    fi
+    prompt_path=${prompt_path//[![:print:]]/?}
+    if [ -n "${VIRTUAL_ENV-}" ]; then
+        venv=${VIRTUAL_ENV%/}
+        venv=${venv##*/}
+        venv=${venv//[![:print:]]/?}
+        suffix=" venv:${venv:0:24}"
+    fi
+    if command -v git >/dev/null 2>&1; then
+        git_check=$(command git rev-parse --is-inside-work-tree 2>&1) || {
+            case $git_check in
+                'fatal: not a git repository'*) git_check=not-repo ;;
+                *) git_check=unavailable ;;
+            esac
+        }
+        if [ "$git_check" = true ] &&
+            git_output=$(GIT_OPTIONAL_LOCKS=0 command git -c core.fsmonitor=false status --porcelain=v2 --branch --untracked-files=normal 2>/dev/null); then
+            while IFS= read -r line; do
+                case $line in
+                    '# branch.head '*) branch=${line#\# branch.head } ;;
+                    '# branch.oid '*) oid=${line#\# branch.oid } ;;
+                    '# branch.ab '*)
+                        ahead=${line#\# branch.ab +}
+                        behind=${ahead#* -}
+                        ahead=${ahead%% *}
+                        ;;
+                    '1 '* | '2 '* | 'u '*) modified=1 ;;
+                    '? '*) untracked=1 ;;
+                esac
+            done <<<"$git_output"
+            if [ "$branch" = '(detached)' ]; then branch="detached:${oid:0:8}"; fi
+            if [ -z "$branch" ]; then branch=unavailable; fi
+            branch=${branch//[![:print:]]/?}
+            suffix="$suffix git:${branch:0:24}"
+            [ "$modified" -eq 0 ] || suffix="$suffix *"
+            [ "$untracked" -eq 0 ] || suffix="$suffix ?"
+            case $ahead in '' | 0 | *[!0-9]*) ;; *) suffix="$suffix ahead:$ahead" ;; esac
+            case $behind in '' | 0 | *[!0-9]*) ;; *) suffix="$suffix behind:$behind" ;; esac
+        elif [[ $git_check != false && $git_check != not-repo ]]; then
+            suffix="$suffix git:unavailable"
+        fi
+    fi
+    [ "${EUID:-$(id -u)}" -ne 0 ] || suffix="$suffix ROOT"
+    [ -z "${SSH_CONNECTION-}${SSH_CLIENT-}" ] || suffix="$suffix SSH"
+    [ "$exit_code" -eq 0 ] || suffix="$suffix exit:$exit_code"
+    case $cols in '' | *[!0-9]*) cols=80 ;; esac
+    [ "${#cols}" -le 5 ] || cols=80
+    cols=$((10#$cols))
+    identity_budget=$((cols - 19 - ${#suffix}))
+    [ "$identity_budget" -ge 2 ] || identity_budget=2
+    if [ "$((${#user} + ${#host}))" -gt "$identity_budget" ]; then
+        host_budget=$((identity_budget - ${#user}))
+        [ "$host_budget" -ge 4 ] || host_budget=4
+        if [ "${#host}" -gt "$host_budget" ]; then host="${host:0:$((host_budget - 1))}~"; fi
+        user_budget=$((identity_budget - ${#host}))
+        [ "$user_budget" -ge 1 ] || user_budget=1
+        if [ "${#user}" -gt "$user_budget" ]; then user=${user:0:$user_budget}; fi
+    fi
+    budget=$((cols - 11 - ${#user} - ${#host} - ${#suffix}))
+    [ "$budget" -ge 8 ] || budget=8
+    if [ "${#prompt_path}" -gt "$budget" ]; then
+        budget=$((budget - 3))
+        prompt_path="...${prompt_path: -$budget}"
+    fi
+    printf '%s@%s %s%s' "$user" "$host" "$prompt_path" "$suffix"
+}
 
 # Report a missing optional tool only when its function is actually requested.
 dotfiles_require() {

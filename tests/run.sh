@@ -7,8 +7,8 @@
 #
 # Author       : Nick Southorn
 # Created      : 2026-12-30
-# Version      : 1.2.0
-# Last Updated : 2026-12-30
+# Version      : 1.3.0
+# Last Updated : 2026-12-31
 #
 # =============================================================================
 # ENVIRONMENT & DEPENDENCIES
@@ -47,6 +47,7 @@
 # =============================================================================
 # Version  Date        Author          Description
 # -------  ----------  --------------  ---------------------------------------
+# 1.3.0    2026-12-31  Nick Southorn   Test two-line Bash and Zsh prompts
 # 1.2.0    2026-12-30  Nick Southorn   Test logged builds, cgroup limits and storage reports
 # 1.1.0    2026-12-30  Nick Southorn   Test application, compiler and container diagnostics
 # 1.0.0    2026-12-30  Nick Southorn   Initial release
@@ -294,6 +295,249 @@ interactive_startup() {
     reject contains "$CASE_DIR/err" 'No such file'
     assert contains "$CASE_DIR/out" 'extract is a function'
 }
+
+# Create diverged local repositories without using network access.
+prompt_repository() {
+    git init -q --bare "$CASE_DIR/origin"
+    git init -q "$HOME/project"
+    git -C "$HOME/project" symbolic-ref HEAD refs/heads/main
+    git -C "$HOME/project" config user.name Tester
+    git -C "$HOME/project" config user.email test@example.invalid
+    printf 'initial\n' >"$HOME/project/tracked"
+    git -C "$HOME/project" add tracked
+    git -C "$HOME/project" commit -qm initial
+    git -C "$HOME/project" remote add origin "$CASE_DIR/origin"
+    git -C "$HOME/project" push -qu origin main
+    git --git-dir="$CASE_DIR/origin" symbolic-ref HEAD refs/heads/main
+    git clone -q "$CASE_DIR/origin" "$CASE_DIR/other"
+    git -C "$CASE_DIR/other" config user.name Tester
+    git -C "$CASE_DIR/other" config user.email test@example.invalid
+    printf 'remote\n' >"$CASE_DIR/other/remote"
+    git -C "$CASE_DIR/other" add remote
+    git -C "$CASE_DIR/other" commit -qm remote
+    git -C "$CASE_DIR/other" push -q
+    git -C "$HOME/project" fetch -q origin
+    printf 'local\n' >"$HOME/project/local"
+    git -C "$HOME/project" add local
+    git -C "$HOME/project" commit -qm local
+    printf 'changed\n' >>"$HOME/project/tracked"
+    printf 'untracked\n' >"$HOME/project/new-file"
+    export VIRTUAL_ENV="$HOME/virtual environments/app-env"
+}
+
+# Verify Bash prompt content, previous status and existing prompt hooks.
+bash_prompt() {
+    install_core
+    prompt_repository
+    cd "$HOME/project"
+    bash --noprofile --norc -ic '
+        PROMPT_COMMAND='\''printf "hook\n" >>"$HOME/hooks"'\''
+        source "$HOME/.bashrc"
+        false
+        eval "$PROMPT_COMMAND"
+        [[ $_DOTFILES_LAST_STATUS = 1 ]]
+        [[ $(cat "$HOME/hooks") = hook ]]
+        rendered=$(dotfiles_prompt_info "$_DOTFILES_LAST_STATUS")
+        printf "%s\n" "$rendered" >"$HOME/rendered"
+        [[ $PS1 = *"\\n> "* ]]
+        [[ $PS1 != *"\\e"* ]]
+        [[ $rendered = *"exit:1"* ]]
+        [[ $rendered = *"venv:app-env"* ]]
+        [[ $rendered = *"git:main"* ]]
+        [[ $rendered = *" *"* && $rendered = *" ?"* ]]
+        [[ $rendered = *"ahead:1"* && $rendered = *"behind:1"* ]]
+        [[ $VIRTUAL_ENV_DISABLE_PROMPT = 1 ]]
+        source "$HOME/.bashrc"
+        [[ $PROMPT_COMMAND != *"_dotfiles_capture_status;_dotfiles_capture_status"* ]]
+        true
+        eval "$PROMPT_COMMAND"
+        [[ $(dotfiles_prompt_info "$_DOTFILES_LAST_STATUS") != *"exit:"* ]]
+    ' >"$CASE_DIR/out" 2>"$CASE_DIR/err"
+    reject contains "$CASE_DIR/err" 'command not found'
+}
+
+# Check clean and detached states, safe path rendering, and narrow-screen truncation.
+# Fixture names and stub bodies deliberately contain literal shell expansions.
+# shellcheck disable=SC2016
+prompt_details() {
+    install_core
+    prompt_repository
+    . "$REPO/shell/functions.sh"
+    cd "$HOME/project"
+    git reset -q --hard HEAD
+    rm "$HOME/project/new-file"
+    local info
+    info=$(COLUMNS=200 dotfiles_prompt_info 0)
+    [[ $info = *'git:main'* && $info != *' *'* && $info != *' ?'* && $info != *'exit:'* ]] ||
+        {
+            printf 'Unexpected clean prompt: %s\n' "$info"
+            return 1
+        }
+    git checkout -q --detach
+    info=$(COLUMNS=200 dotfiles_prompt_info 42)
+    [[ $info = *'git:detached:'* && $info = *'exit:42'* ]] ||
+        {
+            printf 'Unexpected detached prompt: %s\n' "$info"
+            return 1
+        }
+    unset VIRTUAL_ENV
+    cd "$HOME"
+    info=$(COLUMNS=200 dotfiles_prompt_info 0)
+    [[ $info = *' ~'* && $info != *'git:'* && $info != *'venv:'* ]] ||
+        {
+            printf 'Unexpected non-repository prompt: %s\n' "$info"
+            return 1
+        }
+    mkdir -p "$HOME/a-very-long-directory-name/and-another-long-directory"
+    cd "$HOME/a-very-long-directory-name/and-another-long-directory"
+    info=$(COLUMNS=40 dotfiles_prompt_info 0)
+    [[ $info = *'...'* ]]
+    [ "${#info}" -le 31 ] || {
+        printf 'Narrow prompt is too wide: %s\n' "$info"
+        return 1
+    }
+    mkdir "$HOME/"'$(touch${IFS}INJECTED)'
+    cd "$HOME/"'$(touch${IFS}INJECTED)'
+    info=$(COLUMNS=200 dotfiles_prompt_info 0)
+    [[ $info = *'$(touch${IFS}INJECTED)'* ]]
+    assert test ! -e "$HOME/INJECTED"
+    mkdir "$HOME/"$'control\033name'
+    cd "$HOME/"$'control\033name'
+    info=$(COLUMNS=200 dotfiles_prompt_info 0)
+    [[ $info = *'control?name'* && $info != *$'\e'* ]]
+    stub git 'if [ "$1" = rev-parse ]; then printf "true\n"; else exit 17; fi'
+    info=$(COLUMNS=200 dotfiles_prompt_info 0)
+    [[ $info = *'git:unavailable'* ]]
+    stub git 'printf "fatal: unsafe repository\n" >&2; exit 128'
+    info=$(COLUMNS=200 dotfiles_prompt_info 0)
+    [[ $info = *'git:unavailable'* ]]
+}
+
+# Check both PROMPT_COMMAND array compatibility and idempotent re-sourcing.
+bash_prompt_array() {
+    install_core
+    bash --noprofile --norc -ic '
+        PROMPT_COMMAND=('\''printf "one\n" >>"$HOME/hooks"'\'' '\''printf "two\n" >>"$HOME/hooks"'\'')
+        source "$HOME/.bashrc"
+        source "$HOME/.bashrc"
+        [[ ${PROMPT_COMMAND[0]} = _dotfiles_capture_status\;* ]]
+        [[ ${#PROMPT_COMMAND[@]} = 2 ]]
+        [[ ${PROMPT_COMMAND[1]} = *two* ]]
+        false
+        _dotfiles_capture_status
+        [[ $_DOTFILES_LAST_STATUS = 1 ]]
+        [[ $PS1 = *"\\n> "* ]]
+    ' >"$CASE_DIR/out" 2>"$CASE_DIR/err"
+}
+
+# Verify color escapes remain nonprinting and branch/path text is never evaluated.
+# The fixture path and child Bash script intentionally contain literal expansions.
+# shellcheck disable=SC2016
+bash_prompt_color() {
+    install_core
+    mkdir "$HOME/"'$(touch${IFS}INJECTED)'
+    cd "$HOME/"'$(touch${IFS}INJECTED)'
+    env -u NO_COLOR TERM=xterm bash --noprofile --norc -ic '
+        source "$HOME/.bashrc"
+        rendered=$(dotfiles_prompt_info 0)
+        [[ $PS1 = *"\\e[1;34m"* && $PS1 = *"\\e[0m"* ]]
+        [[ $PS1 = *"\\n> "* ]]
+        [[ $rendered = *"touch"* ]]
+        [[ ! -e "$HOME/INJECTED" ]]
+        export NO_COLOR=""
+        source "$HOME/.bashrc"
+        [[ $PS1 != *"\\e"* ]]
+    ' >"$CASE_DIR/out" 2>"$CASE_DIR/err"
+}
+
+# Verify native activation does not prepend a second virtual-environment prompt.
+python_venv_prompt() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        printf 'SKIP Python virtualenv activation: python3 unavailable\n'
+        return 0
+    fi
+    install_core
+    python3 -m venv --without-pip "$HOME/app-env"
+    bash --noprofile --norc -ic '
+        source "$HOME/.bashrc"
+        source "$HOME/app-env/bin/activate"
+        rendered=$(dotfiles_prompt_info 0)
+        [[ $rendered = *"venv:app-env"* && $PS1 = *"\\n> "* ]]
+        [[ $PS1 != "(app-env) "* ]]
+        deactivate
+        [[ $(dotfiles_prompt_info 0) != *"venv:app-env"* ]]
+    ' >"$CASE_DIR/out" 2>"$CASE_DIR/err"
+}
+
+# Exercise PROMPT_COMMAND during genuine interactive input, not just direct calls.
+bash_prompt_interactive() {
+    install_core
+    cd "$HOME"
+    printf 'false\ntrue\nexit\n' |
+        bash --noprofile --rcfile "$HOME/.bashrc" -i >"$CASE_DIR/terminal" 2>&1
+    assert contains "$CASE_DIR/terminal" 'exit:1'
+    assert grep -q '^> ' "$CASE_DIR/terminal"
+    assert grep -qE '^[0-9]{2}:[0-9]{2}:[0-9]{2} ' "$CASE_DIR/terminal"
+    assert test "$(grep -c 'exit:1' "$CASE_DIR/terminal")" -eq 1
+}
+
+# Exercise Zsh prompt expansion with a real divergent Git repository.
+# Test input and child scripts deliberately retain literal shell expansions.
+# shellcheck disable=SC2016
+zsh_prompt() {
+    install_core --profile zsh
+    prompt_repository
+    cd "$HOME/project"
+    # Expansions belong to the child Zsh, not the Bash test runner.
+    # shellcheck disable=SC2016
+    "$ZSH_BIN" -f -ic '
+        precmd_functions=(existing_hook)
+        existing_hook() { print hook >>"$HOME/hooks" }
+        source "$HOME/.zshrc"
+        source "$HOME/.zshrc"
+        [[ ${#precmd_functions} = 2 ]]
+        false
+        _dotfiles_zsh_prompt
+        existing_hook
+        rendered=$(print -P -- "$PROMPT")
+        print -r -- "$rendered" >"$HOME/rendered"
+        [[ $rendered = *$'"'"'\n> '"'"' ]]
+        [[ $rendered != *$'"'"'\e'"'"'* ]]
+        [[ $rendered = *"exit:1"* && $rendered = *"venv:app-env"* ]]
+        [[ $rendered = *"git:main"* && $rendered = *"ahead:1"* && $rendered = *"behind:1"* ]]
+        [[ $rendered = *" *"* && $rendered = *" ?"* ]]
+        [[ $VIRTUAL_ENV_DISABLE_PROMPT = 1 ]]
+        [[ $(cat "$HOME/hooks") = hook ]]
+        true
+        _dotfiles_zsh_prompt
+        [[ $(print -P -- "$PROMPT") != *"exit:"* ]]
+    ' >"$CASE_DIR/out" 2>"$CASE_DIR/err"
+    assert grep -qE '^[0-9]{2}:[0-9]{2}:[0-9]{2} ' "$HOME/rendered"
+    git -C "$HOME/project" checkout -qb '%F{red}-branch'
+    # Expansions belong to the child Zsh.
+    # shellcheck disable=SC2016
+    "$ZSH_BIN" -f -ic '
+        source "$HOME/.zshrc"
+        true
+        _dotfiles_zsh_prompt
+        rendered=$(print -P -- "$PROMPT")
+        [[ $rendered = *"git:%F{red}-branch"* ]]
+        [[ $rendered != *$'"'"'\e'"'"'* ]]
+    ' >"$CASE_DIR/percent-out" 2>"$CASE_DIR/percent-err"
+    mkdir "$HOME/"'$(touch${IFS}INJECTED)%F{red}'
+    cd "$HOME/"'$(touch${IFS}INJECTED)%F{red}'
+    # Expansions belong to the child Zsh; the path is untrusted data.
+    # shellcheck disable=SC2016
+    "$ZSH_BIN" -f -ic '
+        source "$HOME/.zshrc"
+        true
+        _dotfiles_zsh_prompt
+        rendered=$(print -P -- "$PROMPT")
+        [[ $rendered = *"touch"* && $rendered = *"%F{red}"* ]]
+        [[ ! -e "$HOME/INJECTED" ]]
+    ' >"$CASE_DIR/injection-out" 2>"$CASE_DIR/injection-err"
+}
+
 preserve_profile() {
     printf 'export NATIVE_PROFILE=kept\n' >"$HOME/.profile"
     install_core
@@ -1009,6 +1253,12 @@ test_case 'restore refuses unexpected special objects' restore_special_object
 test_case 'an interrupted restore preserves recovered originals' interrupted_restore
 test_case 'noninteractive Bash startup has no effects' noninteractive_startup
 test_case 'interactive Bash starts and reloads without optional dependencies' interactive_startup
+test_case 'Bash prompt renders status, Git, venv and existing hook' bash_prompt
+test_case 'prompt handles clean/detached repositories, width and literal paths' prompt_details
+test_case 'Bash prompt preserves array hooks on reload' bash_prompt_array
+test_case 'Bash prompt colour and untrusted text remain safe' bash_prompt_color
+test_case 'Python venv activation retains the two-line prompt' python_venv_prompt
+test_case 'Bash prompt reports failure across interactive commands' bash_prompt_interactive
 test_case 'startup tolerates missing optional tools' minimal_startup
 test_case 'native .profile remains active' preserve_profile
 test_case 'PATH ordering and idempotence' path_idempotence
@@ -1045,6 +1295,7 @@ else
     printf 'SKIP Vim not installed\n' | tee -a "$LOG"
 fi
 if [ -n "$ZSH_BIN" ]; then
+    test_case 'Zsh prompt renders status, Git, venv and existing hook' zsh_prompt
     test_case 'Zsh startup and shared helpers' zsh_baseline
 else
     SKIPPED=$((SKIPPED + 1))

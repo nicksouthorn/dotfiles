@@ -3,8 +3,8 @@
 # File        : .bashrc
 # Author      : Nick Southorn
 # Created     : 2019-07-30
-# Version     : 2.0.0
-# Updated     : 2026-12-30
+# Version     : 2.1.0
+# Updated     : 2026-12-31
 #
 # Description : Quiet, dependency-aware interactive Bash configuration
 # Language    : Bash 4.2+
@@ -14,6 +14,7 @@
 # Example     : bash
 #
 # Changelog:
+#   2.1.0 | 2026-12-31 | Add two-line context and exit-status prompt
 #   2.0.0 | 2026-12-30 | Guard startup, deduplicate PATH and fix prompt wrapping
 #   1.2   | 2019-07-30 | Previous workstation configuration
 # =============================================================================
@@ -36,6 +37,7 @@ HISTFILESIZE=${HISTFILESIZE:-20000}
 HISTTIMEFORMAT='%F %T '
 shopt -s histappend histreedit histverify checkwinsize checkhash cmdhist
 shopt -s cdspell extglob
+export VIRTUAL_ENV_DISABLE_PROMPT=1
 
 if command -v dircolors >/dev/null 2>&1 && [ "${TERM:-dumb}" != dumb ] &&
     [ -z "${NO_COLOR+x}" ]; then
@@ -69,10 +71,36 @@ if command -v git >/dev/null 2>&1 && ! complete -p git >/dev/null 2>&1 &&
     . "${XDG_CONFIG_HOME:-"$HOME/.config"}/dotfiles/git-completion.bash"
 fi
 
-if [ "${TERM:-dumb}" = dumb ] || [ -n "${NO_COLOR+x}" ]; then
-    PS1='[\u@\h \W]\$ '
+# Preserve the command status before any existing PROMPT_COMMAND hooks run.
+_dotfiles_capture_status() {
+    _DOTFILES_LAST_STATUS=$?
+    return "$_DOTFILES_LAST_STATUS"
+}
+case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+    'declare -a '* | 'declare -ax '*)
+        case ${PROMPT_COMMAND[0]-} in
+            '_dotfiles_capture_status' | '_dotfiles_capture_status;'*) ;;
+            *) PROMPT_COMMAND[0]="_dotfiles_capture_status${PROMPT_COMMAND[0]:+;${PROMPT_COMMAND[0]}}" ;;
+        esac
+        ;;
+    *)
+        # This branch preserves a scalar hook; arrays are handled above.
+        # shellcheck disable=SC2178,SC2128
+        case ${PROMPT_COMMAND-} in
+            '_dotfiles_capture_status' | '_dotfiles_capture_status;'*) ;;
+            *) PROMPT_COMMAND="_dotfiles_capture_status${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+        esac
+        ;;
+esac
+_DOTFILES_LAST_STATUS=0
+if declare -F dotfiles_prompt_info >/dev/null; then
+    if [ "${TERM:-dumb}" = dumb ] || [ -n "${NO_COLOR+x}" ]; then
+        PS1='\D{%H:%M:%S} $(dotfiles_prompt_info "$_DOTFILES_LAST_STATUS")\n> '
+    else
+        PS1='\[\e[1;34m\]\D{%H:%M:%S} $(dotfiles_prompt_info "$_DOTFILES_LAST_STATUS")\[\e[0m\]\n> '
+    fi
 else
-    PS1='\[\e[1;34m\][\[\e[1;31m\]\u\[\e[1;34m\]@\h \w]\[\e[0m\]\$ '
+    PS1='\D{%H:%M:%S} \u@\h \w\n> '
 fi
 PS4='+ ${BASH_SOURCE}:${LINENO}: '
 if [ -r "$HOME/.bashrc.local" ]; then

@@ -155,6 +155,37 @@ Exit codes: `0` success, `1` incomplete operation, `2` invalid arguments,
 - Zsh uses native completion/history and rejects insecure completion directories.
   Installing its profile does not run `chsh`.
 
+### Prompt
+
+Bash and Zsh use a two-line prompt, leaving the input line as just `> `:
+
+```text
+23:42:18 nick@server ~/projects/app venv:app-env git:main * ? ahead:2 exit:1
+>
+```
+
+The first line shows local time, user, host and current directory. `ROOT` warns
+of effective root privileges, `SSH` marks an SSH session, and `exit:N` appears
+only after a nonzero command exit. An active Python virtual environment appears
+as `venv:NAME`; shell startup sets `VIRTUAL_ENV_DISABLE_PROMPT=1` to avoid a
+duplicate prefix from Python's activation script.
+
+Inside a Git worktree, the prompt shows the branch or detached commit, `*` for
+staged/unstaged changes, `?` for untracked files and nonzero `ahead:N`/`behind:N`
+counts. Counts compare with the locally stored upstream state; the prompt never
+fetches. Git is optional; status uses porcelain v2 (Git 2.11+) and an unsupported
+or failed status query displays `git:unavailable`. Git status may be slow in
+large worktrees; filesystem monitor hooks are disabled for the prompt query.
+No Powerline, network query or package is required.
+
+Long paths and context fields are shortened where practical for narrow terminals.
+Non-printable and non-ASCII bytes in dynamic prompt fields are displayed as `?`
+to keep untrusted names from issuing terminal control sequences. Colour is
+disabled by `NO_COLOR` or `TERM=dumb`. Existing Bash `PROMPT_COMMAND` hooks and
+Zsh `precmd_functions` remain in place; `.bashrc.local` and `.zshrc.local` can
+still override the prompt. As with other hooks, an existing Zsh `precmd` function
+that changes `$?` before the hook array runs can affect the reported status.
+
 Do not put credentials in the checkout. Generated editor/session state and local
 override files are ignored. Removing old tracked state does not erase Git history.
 Audit logs cover installation and tests, not general interactive commands or shell
